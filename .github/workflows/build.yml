@@ -1,0 +1,52 @@
+name: Build APK
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+      - name: Accept licenses
+        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+      - name: Download chains assets
+        run: |
+          for i in 1 2 3; do
+            curl -L --retry 3 --max-time 1800 -o /tmp/chains.zip "https://github.com/CHHarrisChina/exploit-ui/releases/download/payload-v1/chains-assets.zip" && break
+            echo "retry $i"; sleep 5
+          done
+          unzip -q -o /tmp/chains.zip -d /tmp/chains
+          mkdir -p app/src/main/assets
+          cp -r /tmp/chains/chains app/src/main/assets/ 2>/dev/null || cp -r /tmp/chains/* app/src/main/assets/
+          echo "=== assets 大小 ==="; du -sh app/src/main/assets/chains 2>/dev/null || du -sh app/src/main/assets
+      - name: Setup signing
+        run: |
+          echo "$ARBITER_KEYSTORE" | base64 -d > app/arbiter.keystore
+          echo "keystore: $(ls -la app/arbiter.keystore | awk '{print $5}') bytes"
+        env:
+          ARBITER_KEYSTORE: ${{ secrets.ARBITER_KEYSTORE }}
+      - name: Build debug
+        run: |
+          set -o pipefail
+          gradle assembleDebug --no-daemon 2>&1 | tail -80
+      - name: Sign APK (apksigner)
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          echo "build-tools: $BT"
+          APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -1)
+          echo "APK: $APK"
+          $BT/apksigner sign --ks app/arbiter.keystore --ks-pass pass:"$ARBITER_PASSWORD" --ks-key-alias arbiter --key-pass pass:"$ARBITER_PASSWORD" --out app/build/outputs/apk/arbiter-signed.apk "$APK"
+          $BT/apksigner verify --print-certs app/build/outputs/apk/arbiter-signed.apk | head -3
+        env:
+          ARBITER_PASSWORD: ${{ secrets.ARBITER_PASSWORD }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: app/build/outputs/apk/arbiter-signed.apk

@@ -1,0 +1,2264 @@
+package com.Harris.DSH.Arbiter
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.glass.EditSubtitle
+import top.yukonga.miuix.kmp.icon.glass.HomeOutline
+import top.yukonga.miuix.kmp.icon.glass.SettingsOutline
+import top.yukonga.miuix.kmp.icon.glass.Theme
+import top.yukonga.miuix.kmp.material.GlassColorBlendMode
+import top.yukonga.miuix.kmp.material.GlassColorLayer
+import top.yukonga.miuix.kmp.material.GlassDefaults
+import top.yukonga.miuix.kmp.material.GlassMaterial
+import top.yukonga.miuix.kmp.material.GlassMaterials
+import top.yukonga.miuix.kmp.material.GlassStyle
+import top.yukonga.miuix.kmp.material.GlassStyles
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.EdgeLightSource
+import top.yukonga.miuix.kmp.material.rememberTiltLightState
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.darkColorScheme
+import top.yukonga.miuix.kmp.theme.lightColorScheme
+import java.io.File
+
+/* ---------------- 常量 ---------------- */
+
+val ACCENT_LIGHT = Color(0xFF00A98F)
+val ACCENT_DARK = Color(0xFF5EEAD4)
+val ACCENT2 = Color(0xFF7C4DFF)
+val RED = Color(0xFFE5524F)
+val WARN = Color(0xFFD08A00)
+val BLUE = Color(0xFF2F7CF6)
+
+private val BG_DEEP = Color(0xFF070B14)
+
+/** 按内容给输出行分级（用于彩色日志） */
+fun classifyLine(line: String): LogKind {
+    val l = line.lowercase()
+    return when {
+        l.contains("permission denial") || l.contains("denied")
+            || l.contains("error") || l.contains("failed")
+            || l.contains("not found") || l.contains("exception")
+            || l.contains("cannot") || l.contains("no such file") -> LogKind.Err
+        l.contains("warning") || l.contains("warn:") -> LogKind.Warn
+        else -> LogKind.Ok
+    }
+}
+
+/** 终端快捷命令（常用 ADB / shell 命令） */
+val QuickCommands = listOf(
+    "id", "uname -r", "pm list packages -3", "dumpsys battery",
+    "logcat -d -t 200", "getprop ro.build.version.release",
+    "settings list secure", "df -h", "top -n 1 -b | head -20",
+)
+
+/** Shizuku 权限请求码 */
+private const val SHIZUKU_PERM_REQUEST = 1001
+
+/* ---------------- 两套文字系统 ----------------
+ * 内核字体：等宽 ASCII（数字/字母/符号），不含中文，用于显示内核版本号。
+ * 终端字体：等宽全字符（英文 + 中文 + 符号，输入法级字库），用于终端日志与输入。
+ */
+val KernelFont = FontFamily.Monospace
+val TerminalFont = FontFamily(
+    Font(R.font.sarasa_mono_sc_regular, FontWeight.Normal),
+    Font(R.font.sarasa_mono_sc_bold, FontWeight.Bold),
+)
+
+/* ---------------- 数据模型 ---------------- */
+
+enum class ThemeMode(val label: String) {
+    Light("浅色"), Dark("深色"), System("跟随系统")
+}
+
+/* ---------------- 日志 ---------------- */
+
+enum class LogKind { Info, Cmd, Ok, Warn, Err }
+
+data class LogEntry(val text: String, val kind: LogKind)
+
+/* ---------------- 玻璃材质（极低 tint，接近原生纯透明） ---------------- */
+
+/**
+ * 官方 puredThinGlass 浅色材质带两层白色（0x99FFFFFF SoftLight + 0x66FFFFFF HardLight），
+ * 叠在浅色背景上就会整体发白。这里自定义成近乎无色的材质：
+ * 只保留极淡的压暗层和一层几乎看不见的白，让玻璃主要靠「模糊 + 边缘光」体现。
+ */
+/* ---------------- 玻璃光学样式（tint 归零，纯透明） ---------------- */
+
+/**
+ * 官方 style 的 inner.tint = Color(0.9,0.9,0.9) + tintStrength = 1.0，
+ * 这是玻璃体本身染上灰白的根源（material 只管颜色层，管不到它）。
+ * 这里把 tint 强度、colorMix、blend 提亮全部归零，只保留折射/反射/边缘光，
+ * 玻璃才会真正透出背景色。
+ */
+val AppGlassStyle: GlassStyle by lazy {
+    val base = GlassStyles.CommonMediumRegularHighLight
+    base.copy(
+        blend = base.blend.copy(
+            amount = 0.0f,
+            saturation = 1.0f,
+            brightness = 0.10f,   // 提亮玻璃色
+        ),
+        inner = base.inner.copy(
+            tint = Color.Transparent,
+            tintStrength = 0.0f,
+            colorWhite = 0.0f,
+            colorMix = 0.0f,
+        ),
+        // 背景层：饱和度为 0 会变灰 → 设 1 保色；unShade=1 会折叠成 tint（tint 透明就变黑）→ 必须 0；
+        // 提亮用 brightness 而不是 unShade。
+        background = base.background.copy(
+            saturation = 1.0f,
+            brightness = 0.16f,   // 背景层再提亮，避免灰暗
+            unShade = 0.0f,
+        ),
+        // 折射强（玻璃扭曲感）
+        refract = base.refract.copy(ior = 5.0f),
+        blur = base.blur.copy(small = 18f, big = 320f),
+        // 边缘受光带加宽
+        edge = base.edge.copy(width = 95f, thickness = 130f, reflectOffset = 850f),
+        // 流光反射：从极低拉回到正常
+        light = base.light.copy(intensity = 1.15f, oppositeIntensity = 0.75f),
+        reflect = base.reflect.copy(lighten = 1.1f, strength = 1.0f),
+    )
+}
+
+object AppGlass {
+    /**
+     * 柔光玻璃：模糊半径很小（10dp），背景轮廓仍可辨认，
+     * 配合 shading 的折射才有「光滑玻璃」而不是「磨砂」。
+     * 无颜色层（白色 0），透明由背景色决定。
+     */
+    val Light: GlassMaterial = GlassMaterial(
+        blurRadius = 4.dp,
+        first = GlassColorLayer(Color(0x00000000), GlassColorBlendMode.SrcOver),
+        second = null,
+        third = null,
+    )
+
+    val Dark: GlassMaterial = GlassMaterial(
+        blurRadius = 4.dp,
+        first = GlassColorLayer(Color(0x0A000000), GlassColorBlendMode.PlusDarker),
+        second = null,
+        third = null,
+    )
+
+    fun forTheme(isDark: Boolean): GlassMaterial = if (isDark) Dark else Light
+}
+
+/* ---------------- 背景绘制（视觉层与玻璃采样共用同一套） ---------------- */
+
+/**
+ * 绘制软件背景：淡蓝渐变 + 若干柔和大光斑。
+ * 光斑是「玻璃能透出轮廓」的关键——只有渐变的话模糊后就是一块死平的色块，
+ * 看起来就像磨砂；有了起伏，玻璃里才能看到模糊的云状层次。
+ */
+fun DrawScope.drawAppBackground(isDark: Boolean, width: Float, height: Float) {
+    val brush = if (isDark) Brush.verticalGradient(
+        0.0f to Color(0xFF0A1018),
+        0.18f to Color(0xFF16203A),
+        0.45f to Color(0xFF221B38),
+        0.72f to Color(0xFF10282E),
+        1.0f to Color(0xFF0B121A),
+    ) else Brush.verticalGradient(
+        0.0f to Color(0xFFE8F0FC),
+        0.14f to Color(0xFFCFE0F7),
+        0.38f to Color(0xFFBFD6F2),
+        0.62f to Color(0xFFCDCAF0),
+        0.82f to Color(0xFFBEE3EC),
+        1.0f to Color(0xFFDCEAFA),
+    )
+    drawRect(brush = brush, size = androidx.compose.ui.geometry.Size(width, height))
+
+    // 柔和大光斑（低强度，制造明暗起伏）
+    val spots = if (isDark) listOf(
+        floatArrayOf(0.12f, 0.10f, 0.42f) to 0x26FFFFFF,
+        floatArrayOf(0.82f, 0.28f, 0.35f) to 0x1EA0C8FF,
+        floatArrayOf(0.30f, 0.55f, 0.45f) to 0x1E5080C0,
+        floatArrayOf(0.70f, 0.78f, 0.38f) to 0x22FFFFFF,
+        floatArrayOf(0.20f, 0.92f, 0.40f) to 0x1A38A0B0,
+    ) else listOf(
+        floatArrayOf(0.10f, 0.08f, 0.45f) to 0x33FFFFFF,
+        floatArrayOf(0.85f, 0.24f, 0.38f) to 0x2EFFFFFF,
+        floatArrayOf(0.28f, 0.46f, 0.42f) to 0x22D0E4FF,
+        floatArrayOf(0.72f, 0.62f, 0.36f) to 0x2AE0D8F8,
+        floatArrayOf(0.28f, 0.82f, 0.40f) to 0x26C8E8F0,
+        floatArrayOf(0.80f, 0.94f, 0.34f) to 0x22FFFFFF,
+    )
+    for ((spec, colorInt) in spots) {
+        val cx = width * spec[0]
+        val cy = height * spec[1]
+        val r = minOf(width, height) * spec[2]
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(colorInt), Color(0x00FFFFFF and colorInt)),
+                center = androidx.compose.ui.geometry.Offset(cx, cy),
+                radius = r,
+            ),
+            radius = r,
+            center = androidx.compose.ui.geometry.Offset(cx, cy),
+        )
+    }
+}
+
+/* ---------------- 玻璃采样源 ---------------- */
+
+/**
+ * 软件自有的玻璃采样背景。
+ *
+ * 不采集屏幕内容（避免把相邻玻璃框/滚动内容串样进来），
+ * 而是直接绘制软件自己的背景渐变作为玻璃的模糊来源。
+ * 这样玻璃里看到的永远是干净的背景，不会出现白边和别人的圆角曲线。
+ */
+@Stable
+class AppGlassBackdrop(
+    private val isDark: Boolean,
+    private val screenWidth: Float,
+    private val screenHeight: Float,
+) : Backdrop {
+    /** 需要坐标：让玻璃取到「背景在自己位置的那一块」，而不是每个卡片都从头画一遍 */
+    override val isCoordinatesDependent: Boolean = true
+
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?,
+        downscaleFactor: Float,
+    ) {
+        val pos = try {
+            coordinates?.positionInWindow() ?: androidx.compose.ui.geometry.Offset.Zero
+        } catch (_: Exception) {
+            androidx.compose.ui.geometry.Offset.Zero
+        }
+        translate(-pos.x, -pos.y) {
+            // 与视觉背景完全一致（渐变 + 光斑），卡片取到自己位置那一块
+            drawAppBackground(isDark, screenWidth, screenHeight)
+        }
+    }
+}
+
+/* ---------------- 调色板 ---------------- */
+
+data class ArbColors(
+    val isDark: Boolean,
+    val text: Color,
+    val sub: Color,
+    val cardFallback: Color,
+    val cardSolid: Color,
+    val bg: Color,
+    val accent: Color,
+)
+
+@Composable
+fun arbColors(isDark: Boolean): ArbColors = if (isDark) {
+    ArbColors(true, Color(0xFFE8EEFC), Color(0xFF93A1B8),
+        Color(0x66101A28), Color(0xFF111B29), BG_DEEP, ACCENT_DARK)
+} else {
+    ArbColors(false, Color(0xFF161B26), Color(0xFF6B7587),
+        Color(0xCCFFFFFF), Color(0xFFF3F7FD), Color(0xFFF7F8FA), ACCENT_LIGHT)
+}
+
+/* ---------------- Activity ---------------- */
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // 初始化 Shizuku 执行器（懒绑定需要 applicationContext）
+        runCatching { ShizukuExecutor.init(this) }
+        // Shizuku 监听：放到后台线程注册，避免拖慢首帧
+        Thread {
+            runCatching {
+                rikka.shizuku.Shizuku.addBinderReceivedListenerSticky {
+                    runCatching {
+                        if (ShizukuExecutor.hasPermission()) ShizukuExecutor.bind(this)
+                    }
+                }
+                rikka.shizuku.Shizuku.addRequestPermissionResultListener { _, grantResult ->
+                    if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        ShizukuExecutor.invalidateCache()
+                        runCatching { ShizukuExecutor.bind(this) }
+                    }
+                }
+            }
+        }.start()
+
+        // 状态栏/导航栏完全透明，背景铺满，避免系统 scrim 形成分界线
+        enableEdgeToEdge(
+            statusBarStyle = androidx.activity.SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+            navigationBarStyle = androidx.activity.SystemBarStyle.auto(
+                android.graphics.Color.TRANSPARENT,
+                android.graphics.Color.TRANSPARENT,
+            ),
+        )
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        // 关键：禁用系统给状态栏/导航栏自动加的对比度遮罩（那条横线）
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        // 让内容真正铺到系统栏下方，避免状态栏边界出现分割
+        window.setFlags(
+            android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+        )
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode =
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
+        setContent {
+            DisposableEffect(Unit) {
+                onDispose { runCatching { TerminalHolder.releaseAll() } }
+            }
+            var themeMode by remember { mutableStateOf(ThemeMode.Light) }
+            var animationsOn by remember { mutableStateOf(true) }
+            val sysDark = isSystemInDarkTheme()
+            val isDark = when (themeMode) {
+                ThemeMode.Light -> false
+                ThemeMode.Dark -> true
+                ThemeMode.System -> sysDark
+            }
+            val scheme = if (isDark) darkColorScheme(primary = ACCENT_DARK)
+            else lightColorScheme(primary = ACCENT_LIGHT)
+            MiuixTheme(colors = scheme) {
+                AppRoot(
+                    isDark = isDark,
+                    themeMode = themeMode,
+                    onThemeMode = { themeMode = it },
+                    animationsOn = animationsOn,
+                    onAnimationsToggle = { animationsOn = !animationsOn },
+                )
+            }
+        }
+    }
+}
+
+/* ---------------- 根布局 ---------------- */
+
+@Composable
+fun AppRoot(
+    isDark: Boolean,
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
+    animationsOn: Boolean,
+    onAnimationsToggle: () -> Unit,
+) {
+    var tab by remember { mutableStateOf(0) }
+    var show by remember { mutableStateOf(false) }
+    var openImageTool by remember { mutableStateOf(false) }
+    var showKernelDetail by remember { mutableStateOf(false) }
+    var showSpecialPerm by remember { mutableStateOf(false) }
+    // 用 Miuix 原生的 layerBackdrop：记录背景层，玻璃按坐标原样重放并模糊，
+    // 不手动 translate/绘制（那样会有坐标和缩放误差）
+    val backdrop = rememberLayerBackdrop()
+    val c = arbColors(isDark)
+    val ctx = LocalContext.current
+    // 特殊权限状态：先占位，异步探测（避免启动卡 UI）
+    var permState by remember { mutableStateOf(PermProbe.empty()) }
+    var profile by remember { mutableStateOf(DeviceProbe.empty()) }
+    val logs = remember { mutableStateListOf<LogEntry>() }
+    val scope = rememberCoroutineScope()
+    // 启动后异步跑真实探测，UI 先渲染
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            val p = runCatching { DeviceProbe.probe(ctx) }.getOrNull()
+            val ps = runCatching { PermProbe.probe(ctx) }.getOrNull()
+            withContext(Dispatchers.Main.immediate) {
+                if (p != null) profile = p
+                if (ps != null) permState = ps
+            }
+        }
+    }
+    // root 授权状态（用户主动请求后才有值）
+    var rootGranted by remember { mutableStateOf(false) }
+    var autoRootOnBoot by remember { mutableStateOf(false) }
+    var terminalMode by remember { mutableStateOf(TerminalMode.AppShell) }
+    val effectiveProfile = remember(profile, rootGranted) {
+        profile.copy(hasRoot = rootGranted, rootManager = profile.managerName)
+    }
+    LaunchedEffect(Unit) {
+        show = true
+        if (logs.isEmpty()) {
+            logs += LogEntry("[arbiter] 终端就绪 · uid=$(android.os.Process.myUid())", LogKind.Info)
+            logs += LogEntry("[arbiter] 输入命令后回车执行，输出会记录到本面板", LogKind.Info)
+        }
+    }
+
+    // 侧滑/返回键：先退出内核详情 -> 再回首页 -> 都没有才退出 App
+    BackHandler(enabled = showKernelDetail || showSpecialPerm || tab != 0) {
+        when {
+            showKernelDetail -> showKernelDetail = false
+            showSpecialPerm -> showSpecialPerm = false
+            tab != 0 -> tab = 0
+        }
+    }
+
+    Box(Modifier.fillMaxSize().background(c.bg)) {
+        /* 背景层：渐变 + 柔和光斑，同时记录给玻璃采样 */
+        Canvas(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
+            drawAppBackground(isDark, size.width, size.height)
+        }
+
+        /* 内容层：不避让任何系统栏/底栏，内容一直铺到屏幕底，底栏悬浮其上 */
+        Box(Modifier.fillMaxSize()) {
+            AnimatedContent(
+                targetState = showKernelDetail to showSpecialPerm,
+                transitionSpec = {
+                    if (!animationsOn) {
+                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                    } else if (targetState.first || targetState.second) {
+                        // 进入内核页：从按钮处放大 + 淡入（不属于底栏切页动效）
+                        (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
+                            scaleIn(
+                                animationSpec = tween(300, easing = FastOutSlowInEasing),
+                                initialScale = 0.92f
+                            )).togetherWith(fadeOut(tween(140)))
+                    } else {
+                        // 返回：首页淡入；内核页缩放淡出（ExitTransition 侧）
+                        fadeIn(tween(220, easing = FastOutSlowInEasing))
+                            .togetherWith(
+                                fadeOut(tween(160)) +
+                                    scaleOut(
+                                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                                        targetScale = 0.94f
+                                    )
+                            )
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+                label = "kernelPage"
+            ) { (isKernel, isPerm) ->
+                when {
+                    isKernel -> KernelDetailPage(profile, backdrop, c) { showKernelDetail = false }
+                    isPerm -> SpecialPermPage(backdrop, c, permState) { showSpecialPerm = false }
+                    else -> {
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    if (!animationsOn) {
+                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                    } else {
+                        // 纯淡入淡出：不做位移，减少切页时两页叠加渲染玻璃的负担
+                        fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
+                            fadeOut(tween(110, easing = LinearEasing))
+                    }
+                },
+                modifier = Modifier.fillMaxSize(),
+                label = "tab"
+            ) { t ->
+                when (t) {
+                    0 -> HomeTab(
+                        backdrop, c, effectiveProfile,
+                        onOpenKernel = { showKernelDetail = true },
+                        onRequestRoot = {
+                            scope.launch {
+                                logs += LogEntry("[root] 请求 su 授权，等待管理器确认…", LogKind.Info)
+                                val r = withContext(Dispatchers.IO) { SuBridge.requestRoot() }
+                                if (r.granted) {
+                                    rootGranted = true
+                                    logs += LogEntry("[root] 已获得 root · uid=${r.uid}", LogKind.Ok)
+                                } else {
+                                    logs += LogEntry("[root] 未获得 root：${r.error}", LogKind.Err)
+                                }
+                            }
+                        }
+                    )
+                    1 -> ExploitTab(
+                        backdrop, c, effectiveProfile, permState,
+                        onOpenSpecialPerm = {
+                            permState = PermProbe.probe(ctx)
+                            showSpecialPerm = true
+                        },
+                        onJumpImageTool = { openImageTool = true; tab = 2 }
+                    )
+                    2 -> TerminalTab(
+                        backdrop, c, logs,
+                        openImageTool = openImageTool,
+                        onImageToolConsumed = { openImageTool = false },
+                        rootGranted = rootGranted,
+                        mode = terminalMode,
+                        onModeChange = { terminalMode = it },
+                        onRequestRoot = {
+                            scope.launch {
+                                logs += LogEntry("[root] 请求 su 授权（终端）…", LogKind.Info)
+                                val r = withContext(Dispatchers.IO) { SuBridge.requestRoot() }
+                                if (r.granted) {
+                                    rootGranted = true
+                                    logs += LogEntry("[root] 终端已切换到 root · #", LogKind.Ok)
+                                } else {
+                                    logs += LogEntry("[root] 未获得 root：${r.error}", LogKind.Err)
+                                }
+                            }
+                        }
+                    )
+                    else -> SettingsTab(
+                        backdrop, c, themeMode, onThemeMode, animationsOn, onAnimationsToggle,
+                        autoRootOnBoot = autoRootOnBoot,
+                        onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot }
+                    )
+                }
+            }
+                    }
+                }
+            }
+        }
+
+        /* 玻璃底栏：进入详情页/特殊权限页时隐藏，避免遮挡 */
+        AnimatedVisibility(
+            visible = !showKernelDetail && !showSpecialPerm,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 3 },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            GlassBottomBar(
+                tab = tab, backdrop = backdrop, isDark = isDark,
+                onClick = { showKernelDetail = false; tab = it }
+            )
+        }
+    }
+}
+
+/* ---------------- 通用组件 ---------------- */
+
+@Composable
+fun ArbCard(
+    backdrop: Backdrop,
+    c: ArbColors,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(24.dp)
+    val edgeStroke = remember(c.isDark) { GlassEdgeStrokes.forTheme(c.isDark) }
+    // 边缘流光：光源随设备倾斜流动，而不是一条固定白边
+    val flowLight by rememberTiltLightState(
+        base = EdgeLightSource(0.5f, 0.5f, 0.55f, intensity = 0.5f),
+        sensitivity = 0.15f,
+    )
+    Box(
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .glassPanel(
+                backdrop = backdrop,
+                shape = GlassShape(24.dp),
+                style = AppGlassStyle,
+                material = AppGlass.forTheme(c.isDark),
+                // lambda 版 stroke：倾斜光在绘制阶段生效，不触发重组
+                stroke = { edgeStroke.copy(primary = flowLight) },
+                shadow = null,
+                shading = true,
+                fallback = Modifier.clip(shape)
+            )
+    ) {
+        Column(
+            Modifier.padding(horizontal = 18.dp, vertical = 17.dp),
+            content = content
+        )
+    }
+}
+
+/** 可折叠区块 */
+@Composable
+fun CollapsibleCard(
+    backdrop: Backdrop,
+    c: ArbColors,
+    title: String,
+    subtitle: String,
+    initiallyExpanded: Boolean = false,
+    forceExpand: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    LaunchedEffect(forceExpand) { if (forceExpand) expanded = true }
+    val rotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(260, easing = FastOutSlowInEasing)
+    )
+    val shape = RoundedCornerShape(24.dp)
+
+    val edgeStrokeF = remember(c.isDark) { GlassEdgeStrokes.forTheme(c.isDark) }
+    val flowLightF by rememberTiltLightState(
+        base = EdgeLightSource(0.5f, 0.5f, 0.55f, intensity = 0.5f),
+        sensitivity = 0.15f,
+    )
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .glassPanel(
+                backdrop = backdrop,
+                shape = GlassShape(24.dp),
+                style = AppGlassStyle,
+                material = AppGlass.forTheme(c.isDark),
+                stroke = { edgeStrokeF.copy(primary = flowLightF) },
+                shadow = null,
+                shading = true,
+                fallback = Modifier.clip(shape)
+            )
+    ) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                    .padding(horizontal = 18.dp, vertical = 15.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(2.dp))
+                    Text(subtitle, color = c.sub, fontSize = 10.5.sp)
+                }
+                Text(
+                    "▾", color = c.sub, fontSize = 14.sp,
+                    modifier = Modifier.rotate(rotation)
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = fadeIn(tween(180, easing = FastOutSlowInEasing)) +
+                    expandVertically(
+                        animationSpec = tween(240, easing = FastOutSlowInEasing),
+                        expandFrom = Alignment.Top
+                    ),
+                exit = fadeOut(tween(130, easing = FastOutSlowInEasing)) +
+                    shrinkVertically(
+                        animationSpec = tween(200, easing = FastOutSlowInEasing),
+                        shrinkTowards = Alignment.Top
+                    )
+            ) {
+                Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {
+                    Divider(c)
+                    Spacer(Modifier.height(10.dp))
+                    content()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ArbButton(
+    label: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    var pressed by remember { mutableStateOf(false) }
+    val alpha by animateFloatAsState(if (pressed) 0.75f else 1f, tween(90))
+    Box(
+        modifier
+            .clip(RoundedCornerShape(18.dp))
+            .background(
+                Brush.horizontalGradient(
+                    listOf(accent.copy(alpha = 0.18f * alpha), ACCENT2.copy(alpha = 0.16f * alpha))
+                )
+            )
+            .border(
+                1.dp,
+                Brush.horizontalGradient(
+                    listOf(accent.copy(alpha = 0.55f), ACCENT2.copy(alpha = 0.45f))
+                ),
+                RoundedCornerShape(18.dp)
+            )
+            .clickable { pressed = false; onClick() }
+            .padding(horizontal = 18.dp, vertical = 13.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun StateTag(state: ChainState, c: ArbColors) {
+    val color = when (state) {
+        ChainState.Ready -> c.accent
+        ChainState.NotPorted -> WARN
+        ChainState.Fixed -> c.sub
+        ChainState.Unsupported -> RED
+    }
+    Box(
+        Modifier.clip(RoundedCornerShape(9.dp))
+            .background(color.copy(alpha = 0.13f))
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(state.label, color = color, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+fun Divider(c: ArbColors) {
+    Box(
+        Modifier.fillMaxWidth().height(1.dp)
+            .background(if (c.isDark) Color(0x1AFFFFFF) else Color(0x111E3A5F))
+    )
+}
+
+/* ---------------- 首页 ---------------- */
+
+@Composable
+fun HomeTab(
+    backdrop: Backdrop,
+    c: ArbColors,
+    profile: DeviceProfile,
+    onOpenKernel: () -> Unit = {},
+    onRequestRoot: () -> Unit = {},
+) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
+    ) {
+        ArbCard(backdrop, c) {
+            // 软件名大标题
+            Text(
+                "Arbiter",
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = c.text,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text("设备 · ${profile.model}", color = c.sub, fontSize = 12.5.sp)
+            Spacer(Modifier.height(12.dp))
+            // 状态大标题
+            Text(
+                if (profile.hasRoot) "已获取 root 权限" else "内核正常 · 待提权",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (profile.hasRoot) c.accent else c.text,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text("${profile.kernel} · ${profile.arch} · Android ${profile.androidVersion}",
+                color = c.sub, fontSize = 12.5.sp, fontFamily = KernelFont)
+            Spacer(Modifier.height(16.dp))
+            InfoRow("Shizuku", if (profile.shizukuReady) "已授权" else "未授权",
+                if (profile.shizukuReady) c.accent else WARN, c.text)
+            InfoRow("提权载体", "A · Shizuku", c.sub, c.text)
+            InfoRow("root 授权", if (profile.hasRoot) (profile.rootManager ?: "已授权") else "未授权",
+                if (profile.hasRoot) c.accent else c.sub, c.text)
+            Spacer(Modifier.height(18.dp))
+            if (profile.hasRoot) {
+                // 已获得 root：按钮灰化，不再开放提权
+                Box(
+                    Modifier.fillMaxWidth().height(52.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (c.isDark) Color(0x14FFFFFF) else Color(0x0F1E3A5F))
+                        .border(
+                            1.dp,
+                            c.sub.copy(alpha = 0.28f),
+                            RoundedCornerShape(18.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "已获取 root 权限",
+                        color = c.sub.copy(alpha = 0.75f),
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            } else {
+                ArbButton("开始提权", c.accent, Modifier.fillMaxWidth().height(52.dp)) {
+                    onRequestRoot()
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
+        /* 环境检测 */
+        ArbCard(backdrop, c) {
+            Text("环境检测", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
+            val readyCount = profile.chainStates.values.count { it == ChainState.Ready }
+            val notPorted = profile.chainStates.values.count { it == ChainState.NotPorted }
+            val fixedCount = profile.chainStates.values.count { it == ChainState.Fixed }
+            KernelClickRow(profile, c, onOpenKernel)
+            CheckRow("安全补丁", profile.securityPatch.ifBlank { "未知" }, true, c)
+            CheckRow("架构", profile.arch, true, c)
+            CheckRow("Shizuku 通道", if (profile.shizukuReady) "已就绪" else "未授权",
+                profile.shizukuReady, c)
+            CheckRow(
+                "漏洞链",
+                "$readyCount 可用 · $notPorted 待适配 · $fixedCount 已修复",
+                readyCount > 0, c
+            )
+            CheckRow("管理器", profile.managerName ?: "未安装", profile.managerInstalled, c)
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        /* 提权链概览 */
+        ArbCard(backdrop, c) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("提权链概览", color = c.sub, fontSize = 13.sp)
+                Text("${CVE_METAS.size} 条", color = c.accent, fontSize = 11.5.sp)
+            }
+            Spacer(Modifier.height(10.dp))
+            CVE_METAS.forEachIndexed { i, meta ->
+                if (i > 0) Divider(c)
+                ChainRow(
+                    meta,
+                    profile.chainStates[meta.id] ?: ChainState.Unsupported,
+                    profile.chainNotes[meta.id] ?: "",
+                    c, onJump = null
+                )
+            }
+        }
+    }
+}
+
+/** 内核行：简短版本 + 点击进详情（避免长内核串挤压布局） */
+@Composable
+fun KernelClickRow(profile: DeviceProfile, c: ArbColors, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
+                .background(c.accent.copy(alpha = 0.8f))
+        )
+        Spacer(Modifier.width(9.dp))
+        Text("内核识别", color = c.text, fontSize = 13.5.sp)
+        Spacer(Modifier.weight(1f))
+        Text(
+            shortKernel(profile.kernel),
+            color = c.accent, fontSize = 12.5.sp,
+            fontFamily = KernelFont, maxLines = 1
+        )
+        Spacer(Modifier.width(7.dp))
+        Text("›", color = c.sub, fontSize = 15.sp)
+    }
+}
+
+/**
+ * 内核短显示：版本号 + 后续真实字符几个 + 省略号（如 6.12.69-and…）。
+ * 版本号本身动态来自设备，不写死。
+ */
+fun shortKernel(full: String): String {
+    val v = Regex("""^(\d+\.\d+\.\d+)""").find(full)?.value
+    if (v == null) return if (full.length > 14) full.take(14) + "…" else full
+    val rest = full.removePrefix(v)
+    if (rest.isEmpty()) return v
+    return v + rest.take(5) + "…"
+}
+
+@Composable
+fun CheckRow(label: String, value: String, ok: Boolean, c: ArbColors) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
+                    .background((if (ok) c.accent else WARN).copy(alpha = 0.8f))
+            )
+            Spacer(Modifier.width(9.dp))
+            Text(label, color = c.text, fontSize = 13.5.sp)
+        }
+        Text(
+            value,
+            color = if (ok) c.accent else WARN,
+            fontSize = 12.sp,
+            fontFamily = KernelFont,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+fun InfoRow(name: String, value: String, valueColor: Color, textColor: Color) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
+                    .background(valueColor.copy(alpha = 0.75f))
+            )
+            Spacer(Modifier.width(9.dp))
+            Text(name, color = textColor, fontSize = 14.5.sp)
+        }
+        Text(value, color = valueColor, fontSize = 13.5.sp)
+    }
+}
+
+@Composable
+fun ChainRow(
+    meta: CveMeta,
+    state: ChainState,
+    note: String,
+    c: ArbColors,
+    onJump: (() -> Unit)?
+) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 9.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(meta.id, color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                Spacer(Modifier.height(3.dp))
+                Text("${meta.title} · ${meta.kernelRange}", color = c.sub, fontSize = 11.5.sp, fontFamily = KernelFont)
+            }
+            StateTag(state, c)
+        }
+        if (note.isNotBlank()) {
+            Spacer(Modifier.height(5.dp))
+            Text(note, color = c.sub.copy(alpha = 0.85f), fontSize = 10.5.sp, lineHeight = 15.sp)
+        }
+        // 只有「内核范围内可用但未适配」才提供镜像解析跳转；
+        // 已修复/不支持/已适配都不显示
+        if (state == ChainState.NotPorted && onJump != null) {
+            Spacer(Modifier.height(8.dp))
+            Box(
+                Modifier.clip(RoundedCornerShape(10.dp))
+                    .background(c.accent.copy(alpha = 0.12f))
+                    .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                    .clickable { onJump() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text("跳转镜像解析 · 确认内核偏移 →", color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
+}
+
+/* ---------------- 提权 ---------------- */
+
+@Composable
+fun ExploitTab(
+    backdrop: Backdrop,
+    c: ArbColors,
+    profile: DeviceProfile,
+    permState: SpecialPermState,
+    onOpenSpecialPerm: () -> Unit,
+    onJumpImageTool: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
+    ) {
+        /* 特殊权限接口（提权软件最核心的入口，放最上面） */
+        ArbCard(backdrop, c) {
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+                    .clickable { onOpenSpecialPerm() },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("特殊权限接口", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        "无线调试 ${permState.installedChannels} 个渠道 · Root ${permState.root.size} 条路径",
+                        color = c.sub, fontSize = 11.sp
+                    )
+                }
+                Text("›", color = c.accent, fontSize = 20.sp)
+            }
+            Spacer(Modifier.height(10.dp))
+            Divider(c)
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                PermChannel.entries.forEach { ch ->
+                    val installed = permState.wireless.any { it.channel == ch && it.installed }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
+                                .background(if (installed) c.accent else c.sub.copy(alpha = 0.4f))
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(ch.label, color = if (installed) c.text else c.sub, fontSize = 10.5.sp)
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        /* 通用漏洞链 */
+        ArbCard(backdrop, c) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("通用漏洞链", color = c.sub, fontSize = 13.sp)
+                Text("${CVE_METAS.size} 条", color = c.accent, fontSize = 11.5.sp)
+            }
+            Spacer(Modifier.height(10.dp))
+            CVE_METAS.forEachIndexed { i, meta ->
+                if (i > 0) Divider(c)
+                ChainRow(
+                    meta,
+                    profile.chainStates[meta.id] ?: ChainState.Unsupported,
+                    profile.chainNotes[meta.id] ?: "",
+                    c, onJump = onJumpImageTool
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        /* 专用机型（折叠，默认收起） */
+        CollapsibleCard(
+            backdrop = backdrop, c = c,
+            title = "专用机型提权包",
+            subtitle = "${DEDICATED_METAS.size} 个 · 点击展开选择机型",
+            initiallyExpanded = false
+        ) {
+            DEDICATED_METAS.forEachIndexed { i, meta ->
+                if (i > 0) Divider(c)
+                DedicatedRow(meta, profile.dedicatedMatches[meta.apk] ?: false, c)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        /* 管理器：折叠（动态 + 静态清单） */
+        ManagerSection(backdrop, c)
+    }
+}
+
+@Composable
+fun ManagerSection(backdrop: Backdrop, c: ArbColors) {
+    val ctx = LocalContext.current
+    // 枚举所有已安装应用很慢，异步跑
+    var managers by remember { mutableStateOf<List<RootManager>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        managers = withContext(Dispatchers.IO) { ManagerDetector.detect(ctx) }
+    }
+    val installed = managers.map { it.packageName }.toSet()
+    val notInstalled = STATIC_MANAGERS.entries.filter { it.key !in installed }
+
+    CollapsibleCard(
+        backdrop = backdrop,
+        c = c,
+        title = "管理器",
+        subtitle = "已装 ${managers.size} · 静态支持 ${STATIC_MANAGERS.size} 个（点击展开）",
+        initiallyExpanded = managers.isNotEmpty()
+    ) {
+        if (managers.isEmpty()) {
+            Text("未检测到已安装的 root 管理器", color = c.sub, fontSize = 12.sp)
+        } else {
+            Text("已安装", color = c.sub, fontSize = 10.5.sp)
+            Spacer(Modifier.height(6.dp))
+            managers.forEach { m -> ManagerRow(m, c) }
+        }
+
+        if (notInstalled.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Divider(c)
+            Spacer(Modifier.height(8.dp))
+            Text("静态支持 · 未安装", color = c.sub, fontSize = 10.5.sp)
+            Spacer(Modifier.height(4.dp))
+            notInstalled.forEachIndexed { i, (pkg, label) ->
+                if (i > 0) Divider(c)
+                StaticManagerRow(pkg, label, false, c)
+            }
+        }
+    }
+}
+
+@Composable
+fun DedicatedRow(meta: DedicatedMeta, matched: Boolean, c: ArbColors) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(meta.name, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(3.dp))
+            Text("${meta.apk} · ${meta.pkg}", color = c.sub, fontSize = 10.5.sp,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Box(
+            Modifier.clip(RoundedCornerShape(9.dp))
+                .background((if (matched) c.accent else c.sub).copy(alpha = 0.13f))
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Text(
+                if (matched) "当前机型" else "未匹配",
+                color = if (matched) c.accent else c.sub, fontSize = 10.5.sp
+            )
+        }
+    }
+}
+
+@Composable
+fun ManagerRow(m: RootManager, c: ArbColors) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 6.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (c.isDark) Color(0x1F101827) else Color(0x66FFFFFF))
+            .border(1.dp, if (c.isDark) Color(0x2E223148) else Color(0x33FFFFFF), RoundedCornerShape(18.dp)),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (m.icon != null) {
+            Image(
+                bitmap = m.icon, contentDescription = null,
+                modifier = Modifier.padding(start = 12.dp).size(40.dp).clip(RoundedCornerShape(13.dp))
+            )
+        } else {
+            Box(
+                Modifier.padding(start = 12.dp).size(40.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(c.accent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) { Text("?", color = c.accent, fontSize = 15.sp) }
+        }
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Text(m.label, color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(2.dp))
+            Text(
+                if (m.isStatic) "已安装 v${m.version.ifBlank { "?" }}" else "动态识别 v${m.version.ifBlank { "?" }}",
+                color = c.sub, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box(
+            Modifier.height(56.dp).width(70.dp)
+                .clip(RoundedCornerShape(0.dp, 18.dp, 18.dp, 0.dp))
+                .background(Brush.horizontalGradient(listOf(c.accent.copy(alpha = 0.16f), ACCENT2.copy(alpha = 0.16f)))),
+            contentAlignment = Alignment.Center
+        ) { Text("打开", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+    }
+}
+
+@Composable
+fun StaticManagerRow(pkg: String, label: String, installed: Boolean, c: ArbColors) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, color = c.text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(2.dp))
+            Text(pkg, color = c.sub, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (installed) {
+            Box(
+                Modifier.clip(RoundedCornerShape(9.dp))
+                    .background(c.accent.copy(alpha = 0.13f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) { Text("已安装", color = c.accent, fontSize = 10.5.sp) }
+        } else {
+            Box(
+                Modifier.clip(RoundedCornerShape(9.dp))
+                    .background(if (c.isDark) Color(0x1FFFFFFF) else Color(0x0F1E3A5F))
+                    .border(1.dp, c.accent.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                    .clickable { }
+                    .padding(horizontal = 12.dp, vertical = 5.dp)
+            ) { Text("安装", color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+/* ---------------- 终端（日志 + 输入 + 镜像解析 + 导出） ---------------- */
+
+/* ---------------- 真终端（termlib） ---------------- */
+
+@Composable
+fun RealTerminal(
+    c: ArbColors,
+    mode: TerminalMode,
+    rootGranted: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val emulator = remember { TerminalHolder.ensureEmulator() }
+
+    if (emulator == null) {
+        Text("终端初始化失败", color = RED, fontSize = 12.sp)
+        return
+    }
+
+    LaunchedEffect(mode, rootGranted) {
+        TerminalHolder.switchSession(mode) { bytes -> emulator.writeInput(bytes) }
+
+        if (!TerminalHolder.hasLiveSession()) {
+            val reason = when (mode) {
+                TerminalMode.AdbShell -> "ADB 会话启动失败（检查 Shizuku / Stellar 是否授权）"
+                TerminalMode.Root -> "root 会话启动失败（检查 su 授权）"
+                else -> "会话启动失败"
+            }
+            emulator.writeInput("\u001b[31m[$reason]\u001b[0m\r\n".toByteArray())
+        } else {
+            val label = when (mode) {
+                TerminalMode.AppShell -> "SH"
+                TerminalMode.AdbShell -> "ADB (uid 2000)"
+                TerminalMode.Root -> "ROOT"
+            }
+            emulator.writeInput("\u001b[36m[Arbiter] $label 会话就绪\u001b[0m\r\n".toByteArray())
+        }
+    }
+
+    org.connectbot.terminal.Terminal(
+        terminalEmulator = emulator,
+        modifier = modifier.fillMaxSize(),
+        backgroundColor = Color(0xFF0B1220),
+        foregroundColor = Color(0xFFD8E2F0),
+        selectionBackgroundColor = Color(0x553B82F6),
+    )
+}
+
+@Composable
+fun TerminalTab(
+    backdrop: Backdrop,
+    c: ArbColors,
+    logs: MutableList<LogEntry>,
+    openImageTool: Boolean,
+    onImageToolConsumed: () -> Unit,
+    rootGranted: Boolean = false,
+    onRequestRoot: () -> Unit = {},
+    mode: TerminalMode = TerminalMode.AppShell,
+    onModeChange: (TerminalMode) -> Unit = {},
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var input by remember { mutableStateOf("") }
+    var running by remember { mutableStateOf(false) }
+    var exportMsg by remember { mutableStateOf<String?>(null) }
+    // 命令历史（最近 50 条，最新的在最前）
+    val history = remember { mutableStateListOf<String>() }
+    var showHistory by remember { mutableStateOf(false) }
+    // true = 真终端，false = 日志列表
+    var terminalView by remember { mutableStateOf(true) }
+
+    LaunchedEffect(openImageTool) { if (openImageTool) onImageToolConsumed() }
+
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding()
+            .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp)
+    ) {
+        /* 镜像解析工具（折叠，默认展开） */
+        CollapsibleCard(
+            backdrop = backdrop, c = c,
+            title = "本地镜像解析",
+            subtitle = "识别 boot / init_boot / vbmeta / dtbo / super / sparse",
+            initiallyExpanded = false,
+            forceExpand = openImageTool
+        ) {
+            ImageToolContent(c)
+        }
+
+        Spacer(Modifier.height(10.dp))
+
+        /* 视图切换：真终端 / 日志 */
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(true to "终端", false to "日志").forEach { (isTerm, label) ->
+                val active = terminalView == isTerm
+                Box(
+                    Modifier.weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (active) c.accent.copy(alpha = 0.16f) else Color.Transparent)
+                        .border(
+                            1.dp,
+                            if (active) c.accent.copy(alpha = 0.5f) else c.sub.copy(alpha = 0.2f),
+                            RoundedCornerShape(10.dp)
+                        )
+                        .clickable { terminalView = isTerm }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        label,
+                        color = if (active) c.accent else c.sub,
+                        fontSize = 11.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+        Crossfade(
+            targetState = terminalView,
+            animationSpec = androidx.compose.animation.core.tween(220),
+            label = "termview"
+        ) { isTerm ->
+        if (isTerm) {
+            /* 真终端 */
+            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp))) {
+                RealTerminal(c, mode, rootGranted, Modifier.fillMaxSize())
+            }
+        } else {
+        /* 日志区 */
+        Box(
+            Modifier.fillMaxSize()
+                .clip(RoundedCornerShape(20.dp))
+                .background(if (c.isDark) Color(0xCC0B1220) else Color(0xE60F172A))
+                .border(1.dp, if (c.isDark) Color(0x2E223148) else Color(0x33FFFFFF), RoundedCornerShape(20.dp))
+        ) {
+            if (logs.isEmpty()) {
+                Text("终端输出会显示在这里", color = Color(0xFF6E7C93), fontSize = 12.sp,
+                    modifier = Modifier.align(Alignment.Center))
+            } else {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 18.dp)
+                ) {
+                    // 只渲染最近 300 条，避免长日志卡顿
+                    val visible = if (logs.size > 300) logs.takeLast(300) else logs
+                    visible.forEach { e ->
+                        Text(
+                            e.text,
+                            color = when (e.kind) {
+                                LogKind.Cmd -> Color(0xFF5EEAD4)    // 青：命令
+                                LogKind.Ok -> Color(0xFF4ADE80)     // 绿：成功
+                                LogKind.Warn -> Color(0xFFFACC15)   // 黄：警告
+                                LogKind.Err -> Color(0xFFFF7B7B)    // 红：错误
+                                LogKind.Info -> Color(0xFF9FB3D1)   // 灰蓝：信息
+                            },
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            fontFamily = TerminalFont
+                        )
+                    }
+                }
+            }
+        }
+        }   // 闭合 if (isTerm)
+        }   // 闭合 Crossfade
+        }   // 闭合外层 Box
+
+        Spacer(Modifier.height(10.dp))
+
+        /* 模式切换：SH / ADB / ROOT */
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TerminalMode.entries.forEach { m ->
+                val available = TerminalModes.isAvailable(m, rootGranted)
+                val selected = m == mode
+                Box(
+                    Modifier.weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            when {
+                                selected -> c.accent.copy(alpha = 0.18f)
+                                else -> if (c.isDark) Color(0x14FFFFFF) else Color(0x0A1E3A5F)
+                            }
+                        )
+                        .border(
+                            1.dp,
+                            when {
+                                selected -> c.accent.copy(alpha = 0.55f)
+                                else -> c.sub.copy(alpha = 0.22f)
+                            },
+                            RoundedCornerShape(11.dp)
+                        )
+                        .clickable {
+                            if (available) {
+                                onModeChange(m)
+                            } else {
+                                when (m) {
+                                    TerminalMode.AdbShell ->
+                                        ShizukuExecutor.requestPermission(SHIZUKU_PERM_REQUEST)
+                                    TerminalMode.Root -> onRequestRoot()
+                                    else -> {}
+                                }
+                            }
+                        }
+                        .padding(vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        m.label,
+                        color = when {
+                            !available -> c.sub.copy(alpha = 0.35f)
+                            selected -> c.accent
+                            else -> c.text
+                        },
+                        fontSize = 11.5.sp,
+                        fontFamily = TerminalFont,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+            }
+        }
+
+        /* 当前模式说明 + 未授权提示 */
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val reason = TerminalModes.unavailableReason(mode, rootGranted)
+            Box(
+                Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
+                    .background(if (reason.isEmpty()) c.accent else WARN)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (reason.isEmpty()) mode.desc else "$reason · 点模式按钮授权",
+                color = if (reason.isEmpty()) c.sub else WARN,
+                fontSize = 10.sp,
+                maxLines = 2
+            )
+        }
+
+        /* 快捷命令 chips（横向滚动） */
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            QuickCommands.forEach { cmd ->
+                Box(
+                    Modifier.clip(RoundedCornerShape(9.dp))
+                        .background(if (c.isDark) Color(0x14FFFFFF) else Color(0x0D1E3A5F))
+                        .border(1.dp, c.sub.copy(alpha = 0.18f), RoundedCornerShape(9.dp))
+                        .clickable {
+                            input = cmd
+                            // 点击即运行
+                            val executor = TerminalModes.executorFor(mode)
+                            history.remove(cmd)
+                            history.add(0, cmd)
+                            if (history.size > 50) history.removeAt(history.lastIndex)
+                            logs += LogEntry("${executor.prompt} $cmd", LogKind.Cmd)
+                            running = true
+                            scope.launch {
+                                val out = withContext(Dispatchers.IO) { executor.exec(cmd) }
+                                out.lines().forEach { line ->
+                                    if (line.isNotBlank()) logs += LogEntry(line, classifyLine(line))
+                                }
+                                if (out.isBlank()) logs += LogEntry("(无输出)", LogKind.Info)
+                                running = false
+                                input = ""
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        cmd, color = c.sub, fontSize = 9.5.sp,
+                        fontFamily = TerminalFont, maxLines = 1
+                    )
+                }
+            }
+        }
+
+        /* 历史切换 */
+        if (history.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "历史 ${history.size}",
+                    color = c.sub, fontSize = 9.5.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        .clickable { showHistory = !showHistory }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    if (showHistory) "收起" else "展开",
+                    color = c.accent, fontSize = 9.5.sp,
+                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
+                        .clickable { showHistory = !showHistory }
+                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                )
+            }
+            if (showHistory) {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 120.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 6.dp)
+                ) {
+                    history.take(20).forEach { h ->
+                        Text(
+                            h, color = c.sub, fontSize = 9.5.sp,
+                            fontFamily = TerminalFont, maxLines = 1,
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable { input = h }
+                                .padding(vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        /* 输入区 */
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.weight(1f).height(50.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (c.isDark) Color(0x22101827) else Color(0x66FFFFFF))
+                    .border(1.dp, if (c.isDark) Color(0x2E223148) else Color(0x33FFFFFF), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                BasicTextFieldCmd(input = input, onInput = { input = it }, c = c, rootGranted = rootGranted)
+            }
+            Spacer(Modifier.width(8.dp))
+            ArbButton(if (running) "…" else "运行", c.accent) {
+                if (!running && input.isNotBlank()) {
+                    val cmd = input.trim()
+                    input = ""
+                    val executor = TerminalModes.executorFor(mode)
+                    // 记历史（去重 + 限制 50 条）
+                    history.remove(cmd)
+                    history.add(0, cmd)
+                    if (history.size > 50) history.removeAt(history.lastIndex)
+                    logs += LogEntry("${executor.prompt} $cmd", LogKind.Cmd)
+                    running = true
+                    scope.launch {
+                        val out = withContext(Dispatchers.IO) { executor.exec(cmd) }
+                        out.lines().forEach { line ->
+                            if (line.isNotBlank()) {
+                                logs += LogEntry(line, classifyLine(line))
+                            }
+                        }
+                        if (out.isBlank()) logs += LogEntry("(无输出)", LogKind.Info)
+                        running = false
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        /* 操作栏：清空 / 导出到公共目录 */
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                    .background(if (c.isDark) Color(0x1FFFFFFF) else Color(0x0F1E3A5F))
+                    .clickable { logs.clear(); exportMsg = null }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) { Text("清空日志", color = c.sub, fontSize = 11.5.sp) }
+
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                    .background(c.accent.copy(alpha = 0.14f))
+                    .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .clickable {
+                        scope.launch {
+                            val path = withContext(Dispatchers.IO) { exportLogToDownloads(ctx, logs) }
+                            exportMsg = path?.let { "已导出：$it" } ?: "导出失败"
+                        }
+                    }
+                    .padding(vertical = 10.dp),
+                contentAlignment = Alignment.Center
+            ) { Text("导出到公共目录", color = c.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
+        }
+
+        if (exportMsg != null) {
+            Spacer(Modifier.height(6.dp))
+            Text(exportMsg!!, color = c.sub, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+fun BasicTextFieldCmd(input: String, onInput: (String) -> Unit, c: ArbColors, rootGranted: Boolean = false) {
+    androidx.compose.foundation.text.BasicTextField(
+        value = input,
+        onValueChange = onInput,
+        textStyle = androidx.compose.ui.text.TextStyle(
+            color = c.text, fontSize = 12.5.sp,
+            fontFamily = TerminalFont
+        ),
+        decorationBox = { inner ->
+            if (input.isEmpty()) {
+                Text(if (rootGranted) "输入 root 命令…" else "输入命令…（当前 shell）", color = c.sub, fontSize = 12.5.sp)
+            }
+            inner()
+        },
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+/* ---------------- 镜像解析 UI ---------------- */
+
+@Composable
+fun ImageToolContent(c: ArbColors) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var info by remember { mutableStateOf<ImageInfo?>(null) }
+    var loading by remember { mutableStateOf(false) }
+
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        loading = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tmp = File(ctx.cacheDir, "picked_image.bin")
+                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        tmp.outputStream().use { out -> input.copyTo(out) }
+                    }
+                    ImageInspector.inspect(tmp)
+                }.getOrElse { e ->
+                    ImageInfo("读取失败", "", 0, "未知", emptyList(), error = e.message)
+                }
+            }
+            info = result
+            loading = false
+        }
+    }
+
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ArbButton(if (loading) "解析中…" else "选择镜像文件", c.accent) {
+                picker.launch(arrayOf("*/*"))
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        val cur = info
+        if (cur == null) {
+            Text(
+                "支持 boot.img / init_boot.img / vbmeta / dtbo / super / sparse，" +
+                    "可读取内核版本与头信息，用于确认漏洞偏移是否匹配。",
+                color = c.sub, fontSize = 11.sp, lineHeight = 16.sp
+            )
+        } else if (!cur.ok) {
+            Text("解析失败：${cur.error}", color = RED, fontSize = 11.5.sp)
+            Text("${cur.fileName} · ${ImageInspector.fmtSize(cur.sizeBytes)}", color = c.sub, fontSize = 10.5.sp)
+        } else {
+            Text("${cur.kind} · ${cur.fileName}", color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(3.dp))
+            Text(ImageInspector.fmtSize(cur.sizeBytes), color = c.sub, fontSize = 10.5.sp)
+            Spacer(Modifier.height(8.dp))
+            cur.fields.forEach { (k, v) ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+                    Text(k, color = c.sub, fontSize = 10.5.sp, modifier = Modifier.width(96.dp))
+                    Text(v, color = c.text, fontSize = 10.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, fontFamily = KernelFont)
+                }
+            }
+            if (cur.kernelVersion != null) {
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                        .background(c.accent.copy(alpha = 0.10f))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text("内核串：${cur.kernelVersion}", color = c.accent, fontSize = 10.sp, maxLines = 3, fontFamily = KernelFont)
+                }
+            }
+        }
+    }
+}
+
+/* ---------------- 特殊权限接口页 ---------------- */
+
+@Composable
+fun SpecialPermPage(
+    backdrop: Backdrop,
+    c: ArbColors,
+    state: SpecialPermState,
+    onBack: () -> Unit,
+) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
+    ) {
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp)).clickable { onBack() }
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("‹", color = c.accent, fontSize = 20.sp)
+            Spacer(Modifier.width(6.dp))
+            Text("返回", color = c.accent, fontSize = 14.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+
+        /* 概览 */
+        ArbCard(backdrop, c) {
+            Text("特殊权限接口", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "无线调试 ${state.installedChannels} 个渠道可用 · Root 2 条路径",
+                color = c.sub, fontSize = 11.5.sp
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        /* 无线调试 */
+        CollapsibleCard(
+            backdrop = backdrop, c = c,
+            title = "无线调试",
+            subtitle = "ADB shell 权限（uid 2000）· ${state.wireless.size} 个渠道",
+            initiallyExpanded = true
+        ) {
+            state.wireless.forEachIndexed { i, e ->
+                if (i > 0) Divider(c)
+                PermRow(e, c)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        /* Root */
+        CollapsibleCard(
+            backdrop = backdrop, c = c,
+            title = "Root",
+            subtitle = "uid 0 权限 · ${state.root.size} 条路径",
+            initiallyExpanded = true
+        ) {
+            state.root.forEachIndexed { i, r ->
+                if (i > 0) Divider(c)
+                RootPathRow(r, c)
+            }
+        }
+    }
+}
+
+@Composable
+fun PermRow(entry: PermEntry, c: ArbColors, reserved: Boolean = false) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    entry.channel.label, color = c.text, fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                if (reserved) {
+                    Spacer(Modifier.width(6.dp))
+                    Text("预留", color = WARN, fontSize = 9.5.sp)
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            Text(entry.channel.note, color = c.sub, fontSize = 10.sp)
+            Spacer(Modifier.height(1.dp))
+            Text(entry.detail, color = c.sub.copy(alpha = 0.85f), fontSize = 10.sp)
+        }
+        val (label, color) = when {
+            entry.granted -> "已授权" to c.accent
+            entry.installed -> "已安装" to BLUE
+            else -> "未安装" to c.sub
+        }
+        Box(
+            Modifier.clip(RoundedCornerShape(9.dp))
+                .background(color.copy(alpha = 0.14f))
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Text(label, color = color, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+@Composable
+fun RootPathRow(r: RootEntry, c: ArbColors) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(r.path.label, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(2.dp))
+            Text(r.path.note, color = c.sub, fontSize = 10.sp)
+            Spacer(Modifier.height(1.dp))
+            Text(r.detail, color = c.sub.copy(alpha = 0.85f), fontSize = 10.sp)
+        }
+        val (label, color) = when {
+            r.granted -> "已授权" to c.accent
+            r.available -> "可用" to BLUE
+            else -> "不可用" to c.sub
+        }
+        Box(
+            Modifier.clip(RoundedCornerShape(9.dp))
+                .background(color.copy(alpha = 0.14f))
+                .padding(horizontal = 10.dp, vertical = 5.dp)
+        ) {
+            Text(label, color = color, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+/* ---------------- 设置 ---------------- */
+
+@Composable
+fun SettingsTab(
+    backdrop: Backdrop,
+    c: ArbColors,
+    themeMode: ThemeMode,
+    onThemeMode: (ThemeMode) -> Unit,
+    animationsOn: Boolean,
+    onAnimationsToggle: () -> Unit,
+    autoRootOnBoot: Boolean = false,
+    onAutoRootToggle: () -> Unit = {},
+) {
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
+    ) {
+        ArbCard(backdrop, c) {
+            Text("主题", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(12.dp))
+            ThemeModeRow(c, themeMode, onThemeMode)
+        }
+        Spacer(Modifier.height(16.dp))
+        ArbCard(backdrop, c) {
+            Text("动效", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            ToggleRow("界面动效", "切换页面、卡片入场、按钮按压动画", animationsOn, c, onAnimationsToggle)
+        }
+        Spacer(Modifier.height(16.dp))
+        ArbCard(backdrop, c) {
+            Text("提权", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(4.dp))
+            ToggleRow(
+                "开机自动 root",
+                "开机后在后台尝试提权（需要已授权管理器）",
+                autoRootOnBoot, c, onAutoRootToggle
+            )
+            Divider(c)
+            SettingRow("时序参数覆盖", "默认", c.sub, c.text)
+            SettingRow("清理临时文件", "›", c.sub, c.text)
+            SettingRow("权限引导", "›", c.sub, c.text)
+            SettingRow("关于 Arbiter", "1.0", c.sub, c.text)
+        }
+    }
+}
+
+@Composable
+fun ThemeModeRow(c: ArbColors, current: ThemeMode, onChange: (ThemeMode) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (c.isDark) Color(0x1F101827) else Color(0x66FFFFFF))
+            .border(1.dp, if (c.isDark) Color(0x2E223148) else Color(0x33FFFFFF), RoundedCornerShape(16.dp))
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        ThemeMode.entries.forEach { mode ->
+            val selected = mode == current
+            Box(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (selected) c.accent.copy(alpha = 0.16f) else Color.Transparent)
+                    .clickable { onChange(mode) }
+                    .padding(vertical = 11.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    mode.label,
+                    color = if (selected) c.accent else c.sub,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ToggleRow(name: String, desc: String, checked: Boolean, c: ArbColors, onToggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onToggle() }
+            .padding(vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, color = c.text, fontSize = 14.5.sp)
+            Spacer(Modifier.height(2.dp))
+            Text(desc, color = c.sub, fontSize = 10.5.sp)
+        }
+        Box(
+            Modifier.width(46.dp).height(26.dp)
+                .clip(RoundedCornerShape(13.dp))
+                .background(if (checked) c.accent.copy(alpha = 0.75f) else c.sub.copy(alpha = 0.28f))
+                .padding(3.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+        ) {
+            Box(Modifier.size(20.dp).clip(RoundedCornerShape(10.dp)).background(Color.White))
+        }
+    }
+}
+
+@Composable
+fun SettingRow(name: String, value: String, color: Color, textColor: Color) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 13.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(name, color = textColor, fontSize = 14.5.sp)
+        Text(value, color = color, fontSize = 13.sp)
+    }
+}
+
+/* ---------------- 内核详情页 ---------------- */
+
+@Composable
+fun KernelDetailPage(
+    profile: DeviceProfile,
+    backdrop: Backdrop,
+    c: ArbColors,
+    onBack: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var bootInfo by remember { mutableStateOf<ImageInfo?>(null) }
+    var bootLoading by remember { mutableStateOf(false) }
+    var jsonName by remember { mutableStateOf<String?>(null) }
+    var jsonPreview by remember { mutableStateOf<String?>(null) }
+
+    val bootPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        bootLoading = true
+        scope.launch {
+            bootInfo = withContext(Dispatchers.IO) {
+                runCatching {
+                    val tmp = File(ctx.cacheDir, "kernel_boot.img")
+                    ctx.contentResolver.openInputStream(uri)?.use { input ->
+                        tmp.outputStream().use { out -> input.copyTo(out) }
+                    }
+                    ImageInspector.inspect(tmp)
+                }.getOrElse { e ->
+                    ImageInfo("读取失败", "", 0, "未知", emptyList(), error = e.message)
+                }
+            }
+            bootLoading = false
+        }
+    }
+
+    val jsonPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = ctx.contentResolver.openInputStream(uri)?.use {
+                        it.bufferedReader().readText()
+                    } ?: ""
+                    (uri.lastPathSegment ?: "offset.json") to text
+                }.getOrNull()
+            }
+            if (r != null) {
+                jsonName = r.first
+                jsonPreview = r.second.take(800)
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 18.dp, vertical = 8.dp)
+    ) {
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp)).clickable { onBack() }
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("‹", color = c.accent, fontSize = 20.sp)
+            Spacer(Modifier.width(6.dp))
+            Text("返回", color = c.accent, fontSize = 14.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+
+        /* 本机内核 */
+        ArbCard(backdrop, c) {
+            Text("本机内核", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                profile.kernel, color = c.text, fontSize = 12.5.sp,
+                fontFamily = KernelFont, lineHeight = 19.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Divider(c)
+            Spacer(Modifier.height(8.dp))
+            KV("Android", profile.androidVersion, c)
+            KV("架构", profile.arch, c)
+            KV("安全补丁", profile.securityPatch.ifBlank { "未知" }, c)
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        /* 默认支持内核（抽屉） */
+        CollapsibleCard(
+            backdrop = backdrop, c = c,
+            title = "默认支持内核",
+            subtitle = "${SUPPORTED_KERNELS.size} 条 · 点击展开",
+            initiallyExpanded = false
+        ) {
+            SUPPORTED_KERNELS.forEachIndexed { i, k ->
+                if (i > 0) Divider(c)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(k.family, color = c.text, fontSize = 13.sp, fontFamily = KernelFont)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        k.note, color = c.sub, fontSize = 10.5.sp,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        /* 本机内核解析（仅 boot.img / 偏移 JSON） */
+        ArbCard(backdrop, c) {
+            Text("本机内核解析", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "仅解析 boot.img / init_boot.img 与内核偏移 JSON；其他镜像格式请用终端页的「本地镜像解析」。",
+                color = c.sub, fontSize = 10.5.sp, lineHeight = 15.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ArbButton(
+                    if (bootLoading) "解析中…" else "选择 boot.img",
+                    c.accent, Modifier.weight(1f)
+                ) { bootPicker.launch(arrayOf("*/*")) }
+                ArbButton("导入偏移 JSON", c.accent, Modifier.weight(1f)) {
+                    jsonPicker.launch(arrayOf("*/*"))
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
+            val bi = bootInfo
+            if (bi != null) {
+                if (bi.ok) {
+                    Text(
+                        "${bi.kind} · ${ImageInspector.fmtSize(bi.sizeBytes)}",
+                        color = c.text, fontSize = 12.sp, fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    bi.fields.forEach { (k, v) -> KV(k, v, c) }
+                    bi.kernelVersion?.let {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "内核串：$it", color = c.accent, fontSize = 10.sp,
+                            fontFamily = KernelFont, lineHeight = 15.sp
+                        )
+                    }
+                } else {
+                    Text("解析失败：${bi.error}", color = RED, fontSize = 11.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+            }
+
+            val jn = jsonName
+            if (jn != null) {
+                Divider(c)
+                Spacer(Modifier.height(8.dp))
+                Text("已导入偏移文件：$jn", color = c.accent, fontSize = 11.sp)
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .background(if (c.isDark) Color(0x33000000) else Color(0x0D1E3A5F))
+                        .padding(10.dp)
+                ) {
+                    Text(
+                        jsonPreview ?: "", color = c.sub, fontSize = 9.5.sp,
+                        fontFamily = TerminalFont, lineHeight = 14.sp, maxLines = 14
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun KV(label: String, value: String, c: ArbColors) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(label, color = c.sub, fontSize = 10.5.sp, modifier = Modifier.width(88.dp))
+        Text(
+            value, color = c.text, fontSize = 10.5.sp, fontFamily = KernelFont,
+            maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/* ---------------- 玻璃底栏 ---------------- */
+
+@Composable
+fun GlassBottomBar(
+    tab: Int,
+    backdrop: Backdrop,
+    isDark: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: (Int) -> Unit
+) {
+    Box(modifier.fillMaxWidth().navigationBarsPadding()) {
+        GlassNavigationBar(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            items = listOf(
+                GlassNavigationItem(icon = MiuixIcons.Glass.HomeOutline, label = "首页"),
+                GlassNavigationItem(icon = MiuixIcons.Glass.Theme, label = "提权"),
+                GlassNavigationItem(icon = MiuixIcons.Glass.EditSubtitle, label = "终端"),
+                GlassNavigationItem(icon = MiuixIcons.Glass.SettingsOutline, label = "设置"),
+            ),
+            selectedIndex = tab,
+            onSelect = onClick,
+            backdrop = backdrop,
+            // 底栏要比内容卡片更亮、更有存在感，否则和背景糊在一起看不清
+            style = AppGlassStyle,
+            material = GlassMaterials.puredThinGlass(isDark),
+            // 极淡描边勾轮廓（不刺眼）
+            stroke = GlassEdgeStrokes.forTheme(isDark),
+            shadow = null,
+            // 选中指示器：比内容区更明显
+            indicatorColor = if (isDark) Color(0x33FFFFFF) else Color(0x3DFFFFFF),
+            indicatorPressedColor = if (isDark) Color(0x4DFFFFFF) else Color(0x5CFFFFFF),
+        )
+    }
+}
+
+/* ---------------- 命令执行 & 日志导出 ---------------- */
+
+fun runShell(cmd: String): String = try {
+    val p = Runtime.getRuntime().exec(arrayOf("sh", "-c", cmd))
+    val out = p.inputStream.bufferedReader().readText()
+    val err = p.errorStream.bufferedReader().readText()
+    p.waitFor()
+    listOf(out, err).filter { it.isNotBlank() }.joinToString("\n").trim()
+} catch (e: Exception) {
+    "执行失败: ${e.message}"
+}
+
+/** 导出日志到公共 Download/DSH-Go（MediaStore，无需存储权限） */
+fun exportLogToDownloads(ctx: Context, logs: List<LogEntry>): String? {
+    return try {
+        val name = "arbiter_log_${System.currentTimeMillis()}.txt"
+        val body = buildString {
+            appendLine("# Arbiter 终端日志")
+            appendLine("# 导出时间: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())}")
+            appendLine()
+            logs.forEach { appendLine(it.text) }
+        }.toByteArray()
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/DSH-Go")
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: return null
+            ctx.contentResolver.openOutputStream(uri)?.use { it.write(body) }
+            "Download/DSH-Go/$name"
+        } else {
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DSH-Go")
+            if (!dir.exists()) dir.mkdirs()
+            val f = File(dir, name)
+            f.writeBytes(body)
+            f.absolutePath
+        }
+    } catch (e: Exception) {
+        null
+    }
+}

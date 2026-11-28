@@ -1,0 +1,64 @@
+name: Decompile SO (Ghidra)
+on:
+  workflow_dispatch:
+jobs:
+  decompile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Download SO
+        run: |
+          curl -L --retry 3 -o libcve98260.so "https://github.com/CHHarrisChina/exploit-ui/releases/download/payload-v1/libcve98260.so"
+      - name: Download Ghidra
+        run: |
+          curl -L --retry 5 --retry-delay 10 --max-time 1800 -o ghidra.zip "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip"
+          unzip -q ghidra.zip
+          ls -d ghidra_*
+      - name: Write Java script
+        run: |
+          mkdir -p scripts output
+          cat > scripts/DecompileAll.java <<'JEOF'
+          import ghidra.app.decompiler.*;
+          import ghidra.app.script.GhidraScript;
+          import ghidra.program.model.listing.*;
+          import java.io.*;
+
+          public class DecompileAll extends GhidraScript {
+              public void run() throws Exception {
+                  DecompInterface decomp = new DecompInterface();
+                  decomp.openProgram(currentProgram);
+                  String outDir = "output";
+                  new File(outDir).mkdirs();
+                  int count = 0;
+                  for (Function func : currentProgram.getFunctionManager().getFunctions(true)) {
+                      DecompileResults res = decomp.decompileFunction(func, 60, monitor);
+                      if (res != null && res.decompileCompleted()) {
+                          String code = res.getDecompiledFunction().getC();
+                          FileWriter fw = new FileWriter(new File(outDir, func.getName() + ".c"));
+                          fw.write(code); fw.close();
+                          count++;
+                      }
+                  }
+                  println("decompiled functions: " + count);
+              }
+          }
+          JEOF
+      - name: Decompile
+        run: |
+          GHIDRA_DIR=$(ls -d ghidra_* | head -1)
+          mkdir -p /tmp/proj
+          $GHIDRA_DIR/support/analyzeHeadless /tmp/proj GhostKey \
+            -import libcve98260.so \
+            -postScript DecompileAll.java \
+            -scriptPath $PWD/scripts 2>&1 | tail -20
+          echo "=== output ==="
+          ls output/ | head -10
+          ls output/ | wc -l
+      - uses: actions/upload-artifact@v4
+        with:
+          name: so-decompiled
+          path: output/
