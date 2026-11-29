@@ -1118,21 +1118,6 @@ fun ExploitTab(
 
         Spacer(Modifier.height(16.dp))
 
-        /* 专用机型（折叠，默认收起） */
-        CollapsibleCard(
-            backdrop = backdrop, c = c,
-            title = "专用机型提权包",
-            subtitle = "${DEDICATED_METAS.size} 个 · 点击展开选择机型",
-            initiallyExpanded = false
-        ) {
-            DEDICATED_METAS.forEachIndexed { i, meta ->
-                if (i > 0) Divider(c)
-                DedicatedRow(meta, profile.dedicatedMatches[meta.apk] ?: false, c)
-            }
-        }
-
-        Spacer(Modifier.height(16.dp))
-
         /* 管理器：折叠（动态 + 静态清单） */
         ManagerSection(backdrop, c)
     }

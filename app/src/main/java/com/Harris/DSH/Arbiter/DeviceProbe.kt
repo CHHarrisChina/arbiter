@@ -39,25 +39,17 @@ data class CveMeta(
 /** CVE id → assets 里的链目录名 */
 val CVE_CHAIN_DIR: Map<String, String> = mapOf(
     "CVE-2026-98260" to "98260",
-    "CVE-2026-64560" to "64560",
-    "CVE-2026-43499" to "ghostlock",
-    "CVE-2026-43284" to "43284",
+    "CVE-2026-99491" to "99491",
 )
 
 /** 通用漏洞链元数据（静态） */
 val CVE_METAS = listOf(
-    // 98260：本工具已适配，未见修复记录 → 6.12 上可用
+    // 98260：茶叶叶维护的开源链，本工具适配中
     CveMeta("CVE-2026-98260", "POSIX CPU timer UAF", "6.12 / 6.6",
         adapted = true, canJump = false),
-    // 64560：2026-10-01 安全补丁已修复
-    CveMeta("CVE-2026-64560", "exec 竞态提权", "6.12 / 6.6",
-        fixedByPatch = "2026-10-01", adapted = false, canJump = true),
-    // 43499（GhostLock / 手榴弹）：6.12 新内核已修复
-    CveMeta("CVE-2026-43499", "GhostLock futex PI UAF", "6.1 / 6.6",
-        fixedInKernel = "6.12", adapted = false, canJump = false),
-    // 43284 DirtyFrag：2026-09-01 安卓安全更新已修复
-    CveMeta("CVE-2026-43284", "DirtyFrag xfrm-ESP 页缓存写", "5.15+",
-        fixedByPatch = "2026-09-01", adapted = false, canJump = true),
+    // 99491：茶叶叶 wacom HID UAF 链，资产接入中
+    CveMeta("CVE-2026-99491", "wacom HID UAF", "6.6 / 6.12",
+        adapted = false, canJump = false),
 )
 
 /** 专用机型元数据（静态：APK 名 / 机型名 / 包名） */
@@ -67,16 +59,7 @@ data class DedicatedMeta(
     val pkg: String,
 )
 
-val DEDICATED_METAS = listOf(
-    DedicatedMeta("t17max.apk", "小米 17 Max", "Popsicle 专用"),
-    DedicatedMeta("t17pmx.apk", "小米 17 Pro Max", "Popsicle 专用"),
-    DedicatedMeta("t17pro.apk", "小米 17 Pro", "Popsicle 专用"),
-    DedicatedMeta("t17ult.apk", "小米 17 Ultra", "Popsicle 专用"),
-    DedicatedMeta("k100.apk", "K100 Pro Max", "com.k100promax.onekey"),
-    DedicatedMeta("k100pm.apk", "K100 Pro Max", "com.mik100promax.onekey"),
-    DedicatedMeta("dppg.apk", "DPPG 机型", "d.ppg"),
-    DedicatedMeta("comet.apk", "Comet 机型", "com.comet.temproot"),
-)
+val DEDICATED_METAS = listOf<DedicatedMeta>()
 
 /**
  * 内核支持表条目。
