@@ -33,6 +33,37 @@ interface ShellExecutor {
     fun exec(cmd: String, timeoutMs: Long = 20_000): String
 }
 
+/* ---------------- Shevery 原生 API 适配 ---------------- */
+
+/**
+ * Shevery（`com.hamondev.shevery`）从 14.x 起移除了 legacy 的
+ * `moe.shizuku.manager.permission.API_V23`，改为自有的运行时权限
+ * `com.hamondev.shevery.permission.PRIVILEGED_API`。
+ *
+ * binder 仍通过兼容的 Shizuku ContentProvider authority 发放，所以命令执行
+ * 复用 [ShizukuExecutor] 的 UserService 通道；这里只负责「安装检测 + 权限检查 +
+ * 运行时授权」这层差异。
+ */
+object SheveryExecutor {
+    const val PACKAGE = "com.hamondev.shevery"
+    const val PERMISSION = "com.hamondev.shevery.permission.PRIVILEGED_API"
+
+    fun isInstalled(ctx: android.content.Context?): Boolean {
+        if (ctx == null) return false
+        return runCatching {
+            ctx.packageManager.getPackageInfo(PACKAGE, 0)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun hasPermission(ctx: android.content.Context?): Boolean {
+        if (ctx == null) return false
+        return runCatching {
+            ctx.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+    }
+}
+
 /* ---------------- 实现 1：应用自身 shell ---------------- */
 
 object AppShellExecutor : ShellExecutor {
@@ -117,13 +148,21 @@ object ShizukuExecutor : ShellExecutor {
         false
     }
 
-    /** 是否已授权（带 3 秒缓存） */
+    /**
+     * 是否已授权（带 3 秒缓存）。
+     *
+     * 两条路径：
+     *  - 原生 Shizuku：检查 legacy `API_V23` 权限；
+     *  - Shevery：新版本已移除 API_V23，只声明 `PRIVILEGED_API`，binder 仍通过
+     *    兼容 provider 发放，所以这里补上 Shevery 的权限检查。
+     */
     fun hasPermission(): Boolean {
         val now = System.currentTimeMillis()
         cachedPerm?.let { if (now - cacheAt < CACHE_MS) return it }
         val r = try {
             if (!isBinderOnline()) false
-            else Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+            else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) true
+            else SheveryExecutor.hasPermission(appContext)
         } catch (_: Throwable) {
             false
         }
@@ -144,10 +183,18 @@ object ShizukuExecutor : ShellExecutor {
         return r
     }
 
-    /** 请求授权（需要 Activity 传入 requestCode） */
-    fun requestPermission(requestCode: Int) {
+    /**
+     * 请求授权。
+     *
+     * Shevery 已安装时走原生运行时权限（`PRIVILEGED_API`），否则走 Shizuku 的
+     * `RequestPermissionActivity`。
+     */
+    fun requestPermission(activity: android.app.Activity, requestCode: Int) {
         try {
-            if (isBinderOnline() && !hasPermission()) {
+            if (!isBinderOnline() || hasPermission()) return
+            if (SheveryExecutor.isInstalled(activity.applicationContext)) {
+                activity.requestPermissions(arrayOf(SheveryExecutor.PERMISSION), requestCode)
+            } else {
                 Shizuku.requestPermission(requestCode)
             }
         } catch (_: Throwable) {

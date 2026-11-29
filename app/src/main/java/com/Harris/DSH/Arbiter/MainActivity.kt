@@ -360,6 +360,25 @@ fun arbColors(isDark: Boolean): ArbColors = if (isDark) {
 /* ---------------- Activity ---------------- */
 
 class MainActivity : ComponentActivity() {
+
+    /**
+     * Shevery 原生权限（`PRIVILEGED_API`）的授权回调。
+     * Shizuku 的 legacy 路径由 `addRequestPermissionResultListener` 处理。
+     */
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == SHIZUKU_PERM_REQUEST) {
+            ShizukuExecutor.invalidateCache()
+            if (ShizukuExecutor.hasPermission()) {
+                runCatching { ShizukuExecutor.bind(this) }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 初始化 Shizuku 执行器（懒绑定需要 applicationContext）
@@ -1456,7 +1475,9 @@ fun TerminalTab(
                             } else {
                                 when (m) {
                                     TerminalMode.AdbShell ->
-                                        ShizukuExecutor.requestPermission(SHIZUKU_PERM_REQUEST)
+                                        (ctx as? android.app.Activity)?.let {
+                                            ShizukuExecutor.requestPermission(it, SHIZUKU_PERM_REQUEST)
+                                        }
                                     TerminalMode.Root -> onRequestRoot()
                                     else -> {}
                                 }

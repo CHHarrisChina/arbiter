@@ -96,13 +96,22 @@ object PermProbe {
                 !installed -> "未安装"
                 else -> "已安装"
             }
-            // Shizuku 走真实 binder 检测；Shevery / Stellar 的授权状态需要各自原生 API，先按安装态显示
-            val granted = if (ch == PermChannel.Shizuku) {
-                runCatching { ShizukuExecutor.hasPermission() }.getOrDefault(false)
-            } else false
-            val realDetail = if (ch == PermChannel.Shizuku && installed) {
-                if (granted) "已授权 ${ShizukuExecutor.version()}" else "已安装，未授权"
-            } else detail
+            // Shizuku 走真实 binder 检测；Shevery 新版本用自身 PRIVILEGED_API 权限，走原生检查
+            val granted = when (ch) {
+                PermChannel.Shizuku ->
+                    runCatching { ShizukuExecutor.hasPermission() }.getOrDefault(false)
+                PermChannel.Shevery ->
+                    runCatching { SheveryExecutor.hasPermission(ctx) }.getOrDefault(false)
+                else -> false
+            }
+            val realDetail = when {
+                !installed -> detail
+                ch == PermChannel.Shizuku ->
+                    if (granted) "已授权 ${ShizukuExecutor.version()}" else "已安装，未授权"
+                ch == PermChannel.Shevery ->
+                    if (granted) "已授权（原生 API）" else "已安装，未授权"
+                else -> detail
+            }
 
             PermEntry(
                 category = PermCategory.WirelessDebug,
