@@ -17,12 +17,14 @@ import java.io.File
  * 不是 CPU 使用率，除以核心数会得到荒谬的数值。
  */
 data class SystemLoad(
-    /** CPU 使用率 0..1；null 表示无权限读取 */
+    /** CPU 使用率 0..1；null 表示无权限或读取失败 */
     val cpu: Float?,
     /** 内存使用率 0..1 */
     val mem: Float,
     /** 综合负载 0..1（有 CPU 时 = CPU×0.6+内存×0.4，否则退化为内存） */
     val overall: Float,
+    /** CPU 读取状态说明（null 表示正常拿到数值） */
+    val cpuNote: String? = null,
 ) {
     val cpuAvailable: Boolean get() = cpu != null
 
@@ -49,36 +51,53 @@ enum class LoadLevel(val label: String) {
 private var lastTotal = 0L
 private var lastIdle = 0L
 
-/**
- * 通过 shell（Shizuku/root）读取 `/proc/stat` 并计算 CPU 使用率。
- * 无权限时返回 null。
- */
-private fun readCpuViaShell(): Float? {
-    val line = runCatching {
-        ShizukuExecutor.exec("cat /proc/stat", 3000)
-            .lineSequence()
-            .firstOrNull { it.startsWith("cpu ") }
-    }.getOrNull() ?: return null
-
+/** 解析 /proc/stat 的 cpu 行为 (total, idle)。 */
+private fun parseCpuLine(line: String): Pair<Long, Long>? {
     val parts = line.trim().split(Regex("\\s+")).drop(1)
     if (parts.size < 4) return null
     val nums = parts.mapNotNull { it.toLongOrNull() }
     if (nums.size < 4) return null
-
     // user nice system idle iowait irq softirq steal
     val idle = nums[3] + (nums.getOrNull(4) ?: 0L)
     val total = nums.take(8).sum()
+    return total to idle
+}
 
-    val prevTotal = lastTotal
-    val prevIdle = lastIdle
+/**
+ * 通过 shell 通道读取 `/proc/stat` 并计算 CPU 使用率。
+ *
+ * 失败时返回原因（用于界面提示），成功时 reason 为 null。
+ */
+private fun readCpuViaShellWithReason(): Pair<Float?, String?> {
+    val raw = runCatching { ShizukuExecutor.exec("cat /proc/stat", 3000) }
+        .getOrElse { return null to "执行异常: ${it.message?.take(24)}" }
+
+    val line = raw.lineSequence().firstOrNull { it.startsWith("cpu ") }
+        ?: return null to raw.trim().take(28)   // 把错误文本显示出来
+
+    val parsed = parseCpuLine(line) ?: return null to "解析失败"
+    val (total, idle) = parsed
+
+    if (lastTotal == 0L) {
+        // 首次采样：稍后再读一次，用差值算即时占用率
+        runCatching { Thread.sleep(150) }
+        val raw2 = runCatching { ShizukuExecutor.exec("cat /proc/stat", 3000) }.getOrNull()
+        val line2 = raw2?.lineSequence()?.firstOrNull { it.startsWith("cpu ") }
+        val parsed2 = line2?.let { parseCpuLine(it) } ?: return null to "二次采样失败"
+        lastTotal = parsed2.first
+        lastIdle = parsed2.second
+        val dTotal = parsed2.first - total
+        val dIdle = parsed2.second - idle
+        if (dTotal <= 0L) return null to "采样间隔过短"
+        return ((dTotal - dIdle).toFloat() / dTotal).coerceIn(0f, 1f) to null
+    }
+
+    val dTotal = total - lastTotal
+    val dIdle = idle - lastIdle
     lastTotal = total
     lastIdle = idle
-
-    if (prevTotal == 0L) return null                 // 首次采样无基准
-    val dTotal = total - prevTotal
-    val dIdle = idle - prevIdle
-    if (dTotal <= 0L) return null
-    return ((dTotal - dIdle).toFloat() / dTotal).coerceIn(0f, 1f)
+    if (dTotal <= 0L) return null to "采样间隔过短"
+    return ((dTotal - dIdle).toFloat() / dTotal).coerceIn(0f, 1f) to null
 }
 
 /** 从 /proc/meminfo 计算内存使用率（普通 app 可读）。 */
@@ -103,14 +122,20 @@ private fun readMemPercent(): Float {
  *                       综合负载退化为只看内存。
  */
 fun readSystemLoad(shellAvailable: Boolean): SystemLoad {
-    val cpu = if (shellAvailable) readCpuViaShell() else null
+    var note: String? = null
+    val cpu = if (shellAvailable) {
+        val (value, reason) = readCpuViaShellWithReason()
+        note = reason
+        value
+    } else null
     val mem = readMemPercent()
     val overall = if (cpu != null) {
         (cpu * 0.6f + mem * 0.4f).coerceIn(0f, 1f)
     } else {
         mem
     }
-    return SystemLoad(cpu = cpu, mem = mem, overall = overall)
+    if (note == null && cpu == null && !shellAvailable) note = "需授权"
+    return SystemLoad(cpu = cpu, mem = mem, overall = overall, cpuNote = note)
 }
 
 /**

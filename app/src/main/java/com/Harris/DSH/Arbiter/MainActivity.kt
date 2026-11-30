@@ -1310,10 +1310,13 @@ fun LoadBar(load: SystemLoad, c: ArbColors) {
                 Text("系统负载", color = c.sub, fontSize = 9.5.sp)
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "${load.cpu?.let { "CPU ${(it * 100).toInt()}%" } ?: "CPU 需授权"} · 内存 ${(load.mem * 100).toInt()}%",
+                    load.cpu?.let { "CPU ${(it * 100).toInt()}%" }
+                        ?: "CPU ${load.cpuNote ?: "需授权"}",
                     color = if (load.cpuAvailable) c.sub.copy(alpha = 0.6f) else WARN.copy(alpha = 0.75f),
                     fontSize = 8.5.sp
                 )
+                Spacer(Modifier.width(6.dp))
+                Text("· 内存 ${(load.mem * 100).toInt()}%", color = c.sub.copy(alpha = 0.6f), fontSize = 8.5.sp)
             }
             Text(
                 "${load.percentText} · ${load.level.label}",
