@@ -57,6 +57,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -212,12 +213,13 @@ val AppGlassStyle: GlassStyle by lazy {
             unShade = 0.0f,
         ),
         // 折射强（玻璃扭曲感）
-        refract = base.refract.copy(ior = 5.0f),
-        blur = base.blur.copy(small = 18f, big = 320f),
-        // 边缘受光带加宽
-        edge = base.edge.copy(width = 95f, thickness = 130f, reflectOffset = 850f),
+        refract = base.refract.copy(ior = 7.0f),
+        // 不模糊：参考实现是纯折射 + 高光，模糊会把背景平均成雾
+        blur = base.blur.copy(small = 0f, big = 0f),
+        // 边缘受光带加宽（折射带更宽）
+        edge = base.edge.copy(width = 120f, thickness = 160f, reflectOffset = 850f),
         // 流光反射：从极低拉回到正常
-        light = base.light.copy(intensity = 1.15f, oppositeIntensity = 0.75f),
+        light = base.light.copy(intensity = 1.4f, oppositeIntensity = 0.8f),
         reflect = base.reflect.copy(lighten = 1.1f, strength = 1.0f),
     )
 }
@@ -229,14 +231,14 @@ object AppGlass {
      * 无颜色层（白色 0），透明由背景色决定。
      */
     val Light: GlassMaterial = GlassMaterial(
-        blurRadius = 4.dp,
+        blurRadius = 0.dp,
         first = GlassColorLayer(Color(0x00000000), GlassColorBlendMode.SrcOver),
         second = null,
         third = null,
     )
 
     val Dark: GlassMaterial = GlassMaterial(
-        blurRadius = 4.dp,
+        blurRadius = 0.dp,
         first = GlassColorLayer(Color(0x0A000000), GlassColorBlendMode.PlusDarker),
         second = null,
         third = null,
@@ -248,42 +250,61 @@ object AppGlass {
 /* ---------------- 背景绘制（视觉层与玻璃采样共用同一套） ---------------- */
 
 /**
- * 绘制软件背景：淡蓝渐变 + 若干柔和大光斑。
- * 光斑是「玻璃能透出轮廓」的关键——只有渐变的话模糊后就是一块死平的色块，
- * 看起来就像磨砂；有了起伏，玻璃里才能看到模糊的云状层次。
+ * 绘制软件背景，按主题风格分发。
+ *  - Minimal      淡蓝渐变（明亮简洁）
+ *  - LiquidGlass  冷蓝渐变 + 更明显光斑（玻璃折射需要纹理起伏）
+ *  - Paper        暖纸色，近纯色（纸张无玻璃，不需要折射纹理）
  */
-fun DrawScope.drawAppBackground(isDark: Boolean, width: Float, height: Float) {
-    val brush = if (isDark) Brush.verticalGradient(
-        0.0f to Color(0xFF0A1018),
-        0.18f to Color(0xFF16203A),
-        0.45f to Color(0xFF221B38),
-        0.72f to Color(0xFF10282E),
-        1.0f to Color(0xFF0B121A),
-    ) else Brush.verticalGradient(
-        0.0f to Color(0xFFE8F0FC),
-        0.14f to Color(0xFFCFE0F7),
-        0.38f to Color(0xFFBFD6F2),
-        0.62f to Color(0xFFCDCAF0),
-        0.82f to Color(0xFFBEE3EC),
-        1.0f to Color(0xFFDCEAFA),
-    )
+fun DrawScope.drawAppBackground(style: AppThemeStyle, isDark: Boolean, width: Float, height: Float) {
+    val brush = when (style) {
+        AppThemeStyle.Minimal -> if (isDark) Brush.verticalGradient(
+            0.0f to Color(0xFF0A1018), 0.18f to Color(0xFF16203A),
+            0.45f to Color(0xFF221B38), 0.72f to Color(0xFF10282E), 1.0f to Color(0xFF0B121A),
+        ) else Brush.verticalGradient(
+            0.0f to Color(0xFFE4EBF5), 0.25f to Color(0xFFE1E9F4),
+            0.5f to Color(0xFFE3E9F3), 0.75f to Color(0xFFE2E9F4), 1.0f to Color(0xFFE4EBF5),
+        )
+        AppThemeStyle.LiquidGlass -> if (isDark) Brush.verticalGradient(
+            0.0f to Color(0xFF050A14), 0.30f to Color(0xFF0A1E38),
+            0.60f to Color(0xFF0E2A44), 1.0f to Color(0xFF081220),
+        ) else Brush.verticalGradient(
+            0.0f to Color(0xFFDCE9F8), 0.35f to Color(0xFFC8DFF2),
+            0.70f to Color(0xFFBBD4EE), 1.0f to Color(0xFFD3E3F5),
+        )
+        AppThemeStyle.Paper -> if (isDark) Brush.verticalGradient(
+            0.0f to Color(0xFF211D18), 0.5f to Color(0xFF231F19), 1.0f to Color(0xFF1F1B16),
+        ) else Brush.verticalGradient(
+            0.0f to Color(0xFFF4EEE2), 0.5f to Color(0xFFF1EADC), 1.0f to Color(0xFFF3EDE0),
+        )
+    }
     drawRect(brush = brush, size = androidx.compose.ui.geometry.Size(width, height))
 
-    // 柔和大光斑（低强度，制造明暗起伏）
-    val spots = if (isDark) listOf(
-        floatArrayOf(0.12f, 0.10f, 0.42f) to 0x26FFFFFF,
-        floatArrayOf(0.82f, 0.28f, 0.35f) to 0x1EA0C8FF,
-        floatArrayOf(0.30f, 0.55f, 0.45f) to 0x1E5080C0,
-        floatArrayOf(0.70f, 0.78f, 0.38f) to 0x22FFFFFF,
-        floatArrayOf(0.20f, 0.92f, 0.40f) to 0x1A38A0B0,
-    ) else listOf(
-        floatArrayOf(0.10f, 0.08f, 0.45f) to 0x33FFFFFF,
-        floatArrayOf(0.85f, 0.24f, 0.38f) to 0x2EFFFFFF,
-        floatArrayOf(0.28f, 0.46f, 0.42f) to 0x22D0E4FF,
-        floatArrayOf(0.72f, 0.62f, 0.36f) to 0x2AE0D8F8,
-        floatArrayOf(0.28f, 0.82f, 0.40f) to 0x26C8E8F0,
-        floatArrayOf(0.80f, 0.94f, 0.34f) to 0x22FFFFFF,
-    )
+    // 光斑：液态玻璃最明显（衬托折射），极简次之，纸张最淡（近纯色）
+    val spots = when (style) {
+        AppThemeStyle.Paper -> listOf(
+            floatArrayOf(0.5f, 0.4f, 0.55f) to (if (isDark) 0x10FFFFFF else 0x0E000000),
+        )
+        AppThemeStyle.LiquidGlass -> if (isDark) listOf(
+            floatArrayOf(0.25f, 0.22f, 0.5f) to 0x2E3A6EFF,
+            floatArrayOf(0.75f, 0.65f, 0.5f) to 0x2448A8E8,
+            floatArrayOf(0.5f, 0.85f, 0.5f) to 0x1E2A5EC0,
+        ) else listOf(
+            floatArrayOf(0.25f, 0.25f, 0.5f) to 0x2EA8C8F0,
+            floatArrayOf(0.72f, 0.60f, 0.5f) to 0x28C0E0F8,
+            floatArrayOf(0.4f, 0.8f, 0.5f) to 0x2090C0E8,
+        )
+        AppThemeStyle.Minimal -> if (isDark) listOf(
+            floatArrayOf(0.12f, 0.10f, 0.42f) to 0x26FFFFFF,
+            floatArrayOf(0.82f, 0.28f, 0.35f) to 0x1EA0C8FF,
+            floatArrayOf(0.30f, 0.55f, 0.45f) to 0x1E5080C0,
+            floatArrayOf(0.70f, 0.78f, 0.38f) to 0x22FFFFFF,
+            floatArrayOf(0.20f, 0.92f, 0.40f) to 0x1A38A0B0,
+        ) else listOf(
+            floatArrayOf(0.30f, 0.30f, 0.50f) to 0x14A8C4E8,
+            floatArrayOf(0.72f, 0.62f, 0.45f) to 0x14C0D8F0,
+            floatArrayOf(0.30f, 0.80f, 0.50f) to 0x12A8D0E8,
+        )
+    }
     for ((spec, colorInt) in spots) {
         val cx = width * spec[0]
         val cy = height * spec[1]
@@ -311,6 +332,7 @@ fun DrawScope.drawAppBackground(isDark: Boolean, width: Float, height: Float) {
  */
 @Stable
 class AppGlassBackdrop(
+    private val style: AppThemeStyle,
     private val isDark: Boolean,
     private val screenWidth: Float,
     private val screenHeight: Float,
@@ -331,7 +353,7 @@ class AppGlassBackdrop(
         }
         translate(-pos.x, -pos.y) {
             // 与视觉背景完全一致（渐变 + 光斑），卡片取到自己位置那一块
-            drawAppBackground(isDark, screenWidth, screenHeight)
+            drawAppBackground(style, isDark, screenWidth, screenHeight)
         }
     }
 }
@@ -348,7 +370,6 @@ data class ArbColors(
     val accent: Color,
 )
 
-@Composable
 fun arbColors(isDark: Boolean): ArbColors = if (isDark) {
     ArbColors(true, Color(0xFFE8EEFC), Color(0xFF93A1B8),
         Color(0x66101A28), Color(0xFF111B29), BG_DEEP, ACCENT_DARK)
@@ -432,6 +453,7 @@ class MainActivity : ComponentActivity() {
                 onDispose { runCatching { TerminalHolder.releaseAll() } }
             }
             var themeMode by remember { mutableStateOf(ThemeMode.Light) }
+            var themeStyle by remember { mutableStateOf(AppThemeStyle.Minimal) }
             var animationsOn by remember { mutableStateOf(true) }
             val sysDark = isSystemInDarkTheme()
             val isDark = when (themeMode) {
@@ -439,16 +461,21 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.Dark -> true
                 ThemeMode.System -> sysDark
             }
-            val scheme = if (isDark) darkColorScheme(primary = ACCENT_DARK)
-            else lightColorScheme(primary = ACCENT_LIGHT)
+            val accent = themeAccent(themeStyle, isDark)
+            val scheme = if (isDark) darkColorScheme(primary = accent)
+            else lightColorScheme(primary = accent)
             MiuixTheme(colors = scheme) {
-                AppRoot(
-                    isDark = isDark,
-                    themeMode = themeMode,
-                    onThemeMode = { themeMode = it },
-                    animationsOn = animationsOn,
-                    onAnimationsToggle = { animationsOn = !animationsOn },
-                )
+                CompositionLocalProvider(LocalThemeStyle provides themeStyle) {
+                    AppRoot(
+                        isDark = isDark,
+                        themeMode = themeMode,
+                        onThemeMode = { themeMode = it },
+                        themeStyle = themeStyle,
+                        onThemeStyle = { themeStyle = it },
+                        animationsOn = animationsOn,
+                        onAnimationsToggle = { animationsOn = !animationsOn },
+                    )
+                }
             }
         }
     }
@@ -461,6 +488,8 @@ fun AppRoot(
     isDark: Boolean,
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
+    themeStyle: AppThemeStyle,
+    onThemeStyle: (AppThemeStyle) -> Unit,
     animationsOn: Boolean,
     onAnimationsToggle: () -> Unit,
 ) {
@@ -472,7 +501,7 @@ fun AppRoot(
     // 用 Miuix 原生的 layerBackdrop：记录背景层，玻璃按坐标原样重放并模糊，
     // 不手动 translate/绘制（那样会有坐标和缩放误差）
     val backdrop = rememberLayerBackdrop()
-    val c = arbColors(isDark)
+    val c = themeColors(themeStyle, isDark)
     val ctx = LocalContext.current
     // 特殊权限状态：先占位，异步探测（避免启动卡 UI）
     var permState by remember { mutableStateOf(PermProbe.empty()) }
@@ -517,7 +546,7 @@ fun AppRoot(
     Box(Modifier.fillMaxSize().background(c.bg)) {
         /* 背景层：渐变 + 柔和光斑，同时记录给玻璃采样 */
         Canvas(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
-            drawAppBackground(isDark, size.width, size.height)
+            drawAppBackground(themeStyle, isDark, size.width, size.height)
         }
 
         /* 内容层：不避让任何系统栏/底栏，内容一直铺到屏幕底，底栏悬浮其上 */
@@ -613,7 +642,8 @@ fun AppRoot(
                         }
                     )
                     else -> SettingsTab(
-                        backdrop, c, themeMode, onThemeMode, animationsOn, onAnimationsToggle,
+                        backdrop, c, themeMode, onThemeMode, themeStyle, onThemeStyle,
+                        animationsOn, onAnimationsToggle,
                         autoRootOnBoot = autoRootOnBoot,
                         onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot }
                     )
@@ -648,31 +678,11 @@ fun ArbCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val style = LocalThemeStyle.current
     val shape = RoundedCornerShape(24.dp)
-    val edgeStroke = remember(c.isDark) { GlassEdgeStrokes.forTheme(c.isDark) }
-    // 边缘流光：光源随设备倾斜流动，而不是一条固定白边
-    val flowLight by rememberTiltLightState(
-        base = EdgeLightSource(0.5f, 0.5f, 0.55f, intensity = 0.5f),
-        sensitivity = 0.15f,
-    )
-    Box(
-        modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .glassPanel(
-                backdrop = backdrop,
-                shape = GlassShape(24.dp),
-                style = AppGlassStyle,
-                material = AppGlass.forTheme(c.isDark),
-                // lambda 版 stroke：倾斜光在绘制阶段生效，不触发重组
-                stroke = { edgeStroke.copy(primary = flowLight) },
-                shadow = null,
-                shading = true,
-                fallback = Modifier.clip(shape)
-            )
-    ) {
+    ThemeSurface(style, backdrop, c, shape, modifier.fillMaxWidth()) {
         Column(
-            Modifier.padding(horizontal = 18.dp, vertical = 17.dp),
+            Modifier.padding(horizontal = 24.dp, vertical = 20.dp),
             content = content
         )
     }
@@ -696,30 +706,13 @@ fun CollapsibleCard(
         animationSpec = tween(260, easing = FastOutSlowInEasing)
     )
     val shape = RoundedCornerShape(24.dp)
+    val style = LocalThemeStyle.current
 
-    val edgeStrokeF = remember(c.isDark) { GlassEdgeStrokes.forTheme(c.isDark) }
-    val flowLightF by rememberTiltLightState(
-        base = EdgeLightSource(0.5f, 0.5f, 0.55f, intensity = 0.5f),
-        sensitivity = 0.15f,
-    )
-    Box(
-        Modifier.fillMaxWidth()
-            .clip(shape)
-            .glassPanel(
-                backdrop = backdrop,
-                shape = GlassShape(24.dp),
-                style = AppGlassStyle,
-                material = AppGlass.forTheme(c.isDark),
-                stroke = { edgeStrokeF.copy(primary = flowLightF) },
-                shadow = null,
-                shading = true,
-                fallback = Modifier.clip(shape)
-            )
-    ) {
+    ThemeSurface(style, backdrop, c, shape, Modifier.fillMaxWidth()) {
         Column {
             Row(
                 Modifier.fillMaxWidth().clickable { expanded = !expanded }
-                    .padding(horizontal = 18.dp, vertical = 15.dp),
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(Modifier.weight(1f)) {
@@ -745,7 +738,7 @@ fun CollapsibleCard(
                         shrinkTowards = Alignment.Top
                     )
             ) {
-                Column(Modifier.padding(start = 18.dp, end = 18.dp, bottom = 16.dp)) {
+                Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 20.dp)) {
                     Divider(c)
                     Spacer(Modifier.height(10.dp))
                     content()
@@ -1298,7 +1291,7 @@ fun RealTerminal(
     org.connectbot.terminal.Terminal(
         terminalEmulator = emulator,
         modifier = modifier.fillMaxSize(),
-        backgroundColor = Color(0xFF0B1220),
+        backgroundColor = Color.Transparent,
         foregroundColor = Color(0xFFD8E2F0),
         selectionBackgroundColor = Color(0x553B82F6),
     )
@@ -1384,8 +1377,12 @@ fun TerminalTab(
         ) { isTerm ->
         if (isTerm) {
             /* 真终端 */
-            Box(Modifier.fillMaxSize().clip(RoundedCornerShape(20.dp))) {
-                RealTerminal(c, mode, rootGranted, Modifier.fillMaxSize())
+            Box(
+                Modifier.fillMaxSize()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(if (c.isDark) Color(0xFF0B1220) else Color(0xFF0F172A))
+            ) {
+                RealTerminal(c, mode, rootGranted, Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp))
             }
         } else {
         /* 日志区 */
@@ -1894,6 +1891,8 @@ fun SettingsTab(
     c: ArbColors,
     themeMode: ThemeMode,
     onThemeMode: (ThemeMode) -> Unit,
+    themeStyle: AppThemeStyle,
+    onThemeStyle: (AppThemeStyle) -> Unit,
     animationsOn: Boolean,
     onAnimationsToggle: () -> Unit,
     autoRootOnBoot: Boolean = false,
@@ -1907,6 +1906,8 @@ fun SettingsTab(
             Text("主题", color = c.sub, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
             ThemeModeRow(c, themeMode, onThemeMode)
+            Spacer(Modifier.height(12.dp))
+            ThemeStyleRow(c, themeStyle, onThemeStyle)
         }
         Spacer(Modifier.height(16.dp))
         ArbCard(backdrop, c) {
@@ -1957,6 +1958,46 @@ fun ThemeModeRow(c: ArbColors, current: ThemeMode, onChange: (ThemeMode) -> Unit
                     color = if (selected) c.accent else c.sub,
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ThemeStyleRow(c: ArbColors, current: AppThemeStyle, onChange: (AppThemeStyle) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        AppThemeStyle.entries.forEach { style ->
+            val selected = style == current
+            Column(
+                Modifier.weight(1f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (selected) c.accent.copy(alpha = 0.16f) else Color.Transparent)
+                    .border(
+                        1.dp,
+                        if (selected) c.accent.copy(alpha = 0.5f) else c.sub.copy(alpha = 0.18f),
+                        RoundedCornerShape(14.dp)
+                    )
+                    .clickable { onChange(style) }
+                    .padding(vertical = 11.dp, horizontal = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    style.label,
+                    color = if (selected) c.accent else c.text,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    style.desc,
+                    color = c.sub.copy(alpha = 0.85f),
+                    fontSize = 9.5.sp,
+                    lineHeight = 12.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
             }
         }

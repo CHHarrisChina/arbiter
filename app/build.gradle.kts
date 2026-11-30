@@ -62,6 +62,9 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-glass-icons:0.9.5-rc01")
     implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.5-rc01")
 
+    // Kyant0 Liquid Glass（液态玻璃主题，纯 Compose 折射，无 native 层）
+    implementation("io.github.kyant0:backdrop:2.0.1")
+
     // 终端：ConnectBot termlib（Apache 2.0，libvterm via JNI，Compose 组件）
     implementation("org.connectbot:termlib:0.3.15")
 

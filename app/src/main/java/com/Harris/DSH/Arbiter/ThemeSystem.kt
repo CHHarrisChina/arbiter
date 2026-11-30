@@ -1,0 +1,144 @@
+package com.Harris.DSH.Arbiter
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.dp
+import top.yukonga.miuix.kmp.blur.Backdrop
+import top.yukonga.miuix.kmp.glass.glassPanel
+import top.yukonga.miuix.kmp.material.EdgeLightSource
+import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassShape
+import top.yukonga.miuix.kmp.material.rememberTiltLightState
+
+/**
+ * 主题风格。
+ *
+ * 三种风格对应三套完全不同的视觉范式，后续主题商店按此字段对单个风格做
+ * 针对化的模块适配：
+ *  - Minimal      极简（Miuix，明亮纯色 + 玻璃）
+ *  - LiquidGlass  液态玻璃（Kyant0 backdrop，透明折射）
+ *  - Paper        纸张拟物（纯 Compose，纸色 + 阴影 + 层叠）
+ */
+enum class AppThemeStyle(val label: String, val desc: String) {
+    Minimal("极简", "明亮纯色 · 小米风格"),
+    LiquidGlass("液态玻璃", "透明折射 · iOS 风格"),
+    Paper("纸张拟物", "纸色纹理 · 卡片层叠"),
+}
+
+/** 当前主题风格，App 顶层提供，组件内部读取。 */
+val LocalThemeStyle = compositionLocalOf { AppThemeStyle.Minimal }
+
+/* ---------------- 颜色：三套主题 ---------------- */
+
+/**
+ * 极简主题（复用现有配色）：青绿强调色，明亮浅底 / 深色蓝黑底。
+ */
+private fun minimalColors(isDark: Boolean): ArbColors = arbColors(isDark)
+
+/**
+ * 液态玻璃主题：青蓝强调色，背景更冷、更深，衬托玻璃的折射与彩边。
+ */
+private fun glassColors(isDark: Boolean): ArbColors = if (isDark) {
+    ArbColors(true, Color(0xFFEAF2FB), Color(0xFF8FA6C0),
+        Color(0x66101A28), Color(0xFF0E1A2E), Color(0xFF080D17), Color(0xFF5BC8FF))
+} else {
+    ArbColors(false, Color(0xFF14202E), Color(0xFF5E7188),
+        Color(0xCCFFFFFF), Color(0xFFF0F6FC), Color(0xFFEAF1F8), Color(0xFF0E86D8))
+}
+
+/**
+ * 纸张拟物主题：暖纸色底、暖橙强调色、深棕黑文字，卡片纯白带阴影。
+ */
+private fun paperColors(isDark: Boolean): ArbColors = if (isDark) {
+    ArbColors(true, Color(0xFFE8E0D2), Color(0xFF9C8F7C),
+        Color(0x66000000), Color(0xFF2A241E), Color(0xFF1E1A15), Color(0xFFD98E32))
+} else {
+    ArbColors(false, Color(0xFF3A3228), Color(0xFF8A7D6A),
+        Color(0xFFFFFFFF), Color(0xFFFFFFFF), Color(0xFFF2ECE0), Color(0xFFB8791F))
+}
+
+/** 按主题 + 深浅色取颜色。 */
+@Composable
+fun themeColors(style: AppThemeStyle, isDark: Boolean): ArbColors = when (style) {
+    AppThemeStyle.Minimal -> minimalColors(isDark)
+    AppThemeStyle.LiquidGlass -> glassColors(isDark)
+    AppThemeStyle.Paper -> paperColors(isDark)
+}
+
+/** 品牌强调色（按钮 / 高亮 / 选中态）。 */
+@Composable
+fun themeAccent(style: AppThemeStyle, isDark: Boolean): Color = when (style) {
+    AppThemeStyle.Minimal -> if (isDark) ACCENT_DARK else ACCENT_LIGHT
+    AppThemeStyle.LiquidGlass -> if (isDark) Color(0xFF5BC8FF) else Color(0xFF0E86D8)
+    AppThemeStyle.Paper -> if (isDark) Color(0xFFD98E32) else Color(0xFFB8791F)
+}
+
+/* ---------------- 表面渲染：三套主题 ---------------- */
+
+/**
+ * 卡片表面：按主题分发。
+ *
+ *  - Paper        纯色卡片（clip + 背景 + 柔和阴影），无玻璃。
+ *  - 其余         暂走 Miuix glassPanel（液态玻璃的 Kyant0 drawBackdrop 后续替换）。
+ *
+ * 组件（ArbCard / CollapsibleCard 等）统一走这里，切换主题即切换表面。
+ */
+@Composable
+fun ThemeSurface(
+    style: AppThemeStyle,
+    backdrop: Backdrop,
+    c: ArbColors,
+    shape: RoundedCornerShape,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    when (style) {
+        AppThemeStyle.Paper -> {
+            Box(
+                modifier
+                    .shadow(
+                        elevation = 6.dp,
+                        shape = shape,
+                        ambientColor = Color(0x22000000),
+                        spotColor = Color(0x33000000),
+                    )
+                    .clip(shape)
+                    .background(c.cardSolid),
+            ) { content() }
+        }
+        else -> {
+            // Minimal 与 LiquidGlass 暂时共用 Miuix 玻璃；
+            // LiquidGlass 的 Kyant0 drawBackdrop 在下一轮替换此分支。
+            val edgeStroke = remember(c.isDark) { GlassEdgeStrokes.forTheme(c.isDark) }
+            val flowLight by rememberTiltLightState(
+                base = EdgeLightSource(0.5f, 0.5f, 0.55f, intensity = 0.5f),
+                sensitivity = 0.15f,
+            )
+            Box(
+                modifier
+                    .clip(shape)
+                    .glassPanel(
+                        backdrop = backdrop,
+                        shape = GlassShape(24.dp),
+                        style = AppGlassStyle,
+                        material = AppGlass.forTheme(c.isDark),
+                        stroke = { edgeStroke.copy(primary = flowLight) },
+                        shadow = null,
+                        shading = true,
+                        fallback = Modifier.clip(shape),
+                    ),
+            ) { content() }
+        }
+    }
+}

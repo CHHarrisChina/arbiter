@@ -58,7 +58,7 @@ object ManagerDetector {
             val pkg = info.packageName
             if (pkg in seen) continue
             val appInfo = info.applicationInfo ?: continue
-            if (isRootManagerLike(pkg, appInfo)) {
+            if (isRootManagerLike(pkg, appInfo, context)) {
                 val icon = loadIcon(pm, appInfo)
                 result.add(RootManager(pkg, appInfo.loadLabel(pm).toString(),
                     info.versionName ?: "", icon, "动态", false))
@@ -68,15 +68,64 @@ object ManagerDetector {
         return result
     }
 
-    /** 特征判断：包名关键字 + native lib 特征 */
-    private fun isRootManagerLike(pkg: String, info: ApplicationInfo): Boolean {
+    /** 管理器关键词（KSU 系、APatch、SK Root、KernelPatch 等分支通用） */
+    private val MANAGER_KEYWORDS = listOf(
+        "kernelsu", "sukisu", "ksu", "maplesu", "fina", "milksu", "7kimisu",
+        "sevenk", "xeckernel", "resukisu", "stersu", "bakasu", "apatch",
+        "skroot", "kpatch", "kpm", "superuser", "magisk"
+    )
+
+    /** 非管理器：权限渠道 / 本应用 / 其它工具 */
+    private val EXCLUDED_PREFIX = listOf(
+        "moe.shizuku", "com.hamondev.shevery", "roro.stellar",
+        "com.lhasa", "com.chayewuu", "com.harris.dsh.arbiter"
+    )
+
+    /**
+     * 多特征打分识别，不依赖白名单：
+     *  1. 包名关键词（+2）
+     *  2. native lib 里含 ksud/ksu/skroot/apatch 等（+1）
+     *  3. 声明 ACCESS_SUPERUSER 权限（+1）
+     * 总分 >= 2 才判定为管理器，避免把 Shizuku/Shevery 等渠道误识别。
+     */
+    private fun isRootManagerLike(pkg: String, info: ApplicationInfo, context: Context): Boolean {
         val p = pkg.lowercase()
-        if (p.contains("kernelsu") || p.contains("sukisu") || p.contains("ksu") ||
-            p.contains("apatch") || p.contains("magisk") || p.contains("root") ||
-            p.contains("maplesu") || p.contains("kairos") || p.contains("xeckernel") ||
-            p.contains("superuser") || p.contains("shizuku") || p.contains("stellar")) return true
-        // native lib 特征（管理器常带 ksud/su 相关 lib）
-        return false
+        if (EXCLUDED_PREFIX.any { p.startsWith(it) }) return false
+
+        var score = 0
+        if (MANAGER_KEYWORDS.any { p.contains(it) }) score += 2
+
+        // native lib 特征（管理器通常带 libksud / libsu / libskroot 等）
+        info.nativeLibraryDir?.let { dir ->
+            val files = runCatching { java.io.File(dir).listFiles() }.getOrNull()
+            if (files != null) {
+                outer@ for (f in files) {
+                    val n = f.name.lowercase()
+                    if (n.contains("ksud") || n.contains("skroot") || n.contains("apatch") ||
+                        n == "libsu.so" || n.contains("ksu_")) {
+                        score += 1
+                        break@outer
+                    }
+                }
+            }
+        }
+
+        // 权限特征（requestedPermissions 在 PackageInfo 上，不在 ApplicationInfo）
+        @Suppress("DEPRECATION")
+        val perms: Array<String>? = runCatching {
+            context.packageManager.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS)
+                .requestedPermissions
+        }.getOrNull()
+        if (perms != null) {
+            for (perm in perms) {
+                if (perm.contains("ACCESS_SUPERUSER", ignoreCase = true)) {
+                    score += 1
+                    break
+                }
+            }
+        }
+
+        return score >= 2
     }
 
     private fun loadIcon(pm: PackageManager, info: ApplicationInfo): ImageBitmap? {
