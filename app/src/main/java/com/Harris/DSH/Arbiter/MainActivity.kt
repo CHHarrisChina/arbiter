@@ -96,6 +96,8 @@ import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop as rememberKyantLayerBackdrop
+import com.kyant.backdrop.backdrops.layerBackdrop as kyantLayerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.glass.glassPanel
@@ -501,8 +503,16 @@ fun AppRoot(
     // 用 Miuix 原生的 layerBackdrop：记录背景层，玻璃按坐标原样重放并模糊，
     // 不手动 translate/绘制（那样会有坐标和缩放误差）
     val backdrop = rememberLayerBackdrop()
+    // 液态玻璃主题专用：Kyant0 独立采样层（与 Miuix 机制互不干扰）
+    val kyantBackdrop = rememberKyantLayerBackdrop()
     val c = themeColors(themeStyle, isDark)
     val ctx = LocalContext.current
+    // 壁纸：用户自定义优先，否则用主题默认壁纸（液态玻璃配纹理壁纸，折射可见）
+    val customWallpaper = LocalWallpaper.current
+    val themeDefaultWallpaper = if (themeStyle == AppThemeStyle.LiquidGlass) {
+        remember { loadBuiltinWallpaper(ctx, "wallpaper/wallpaper-liquid-B.webp") }
+    } else null
+    val wallpaper = customWallpaper ?: themeDefaultWallpaper
     // 特殊权限状态：先占位，异步探测（避免启动卡 UI）
     var permState by remember { mutableStateOf(PermProbe.empty()) }
     var profile by remember { mutableStateOf(DeviceProbe.empty()) }
@@ -544,10 +554,25 @@ fun AppRoot(
     }
 
     Box(Modifier.fillMaxSize().background(c.bg)) {
-        /* 背景层：渐变 + 柔和光斑，同时记录给玻璃采样 */
-        Canvas(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
-            drawAppBackground(themeStyle, isDark, size.width, size.height)
+        /* 背景层：渐变 + 柔和光斑，同时记录给玻璃采样。
+           液态玻璃主题走 Kyant0 的采样层，其余走 Miuix。 */
+        Canvas(
+            Modifier.fillMaxSize().then(
+                if (themeStyle == AppThemeStyle.LiquidGlass) Modifier.kyantLayerBackdrop(kyantBackdrop)
+                else Modifier.layerBackdrop(backdrop)
+            )
+        ) {
+            val wp = wallpaper
+            if (wp != null) {
+                drawWallpaperCover(wp, size.width, size.height)
+            } else {
+                drawAppBackground(themeStyle, isDark, size.width, size.height)
+            }
         }
+
+        CompositionLocalProvider(
+            LocalKyantBackdrop provides if (themeStyle == AppThemeStyle.LiquidGlass) kyantBackdrop else null
+        ) {
 
         /* 内容层：不避让任何系统栏/底栏，内容一直铺到屏幕底，底栏悬浮其上 */
         Box(Modifier.fillMaxSize()) {
@@ -665,6 +690,7 @@ fun AppRoot(
                 tab = tab, backdrop = backdrop, isDark = isDark,
                 onClick = { showKernelDetail = false; tab = it }
             )
+        }
         }
     }
 }

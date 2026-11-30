@@ -20,6 +20,11 @@ import top.yukonga.miuix.kmp.material.EdgeLightSource
 import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
 import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.material.rememberTiltLightState
+import com.kyant.backdrop.Backdrop as KyantBackdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
 
 /**
  * 主题风格。
@@ -38,6 +43,12 @@ enum class AppThemeStyle(val label: String, val desc: String) {
 
 /** 当前主题风格，App 顶层提供，组件内部读取。 */
 val LocalThemeStyle = compositionLocalOf { AppThemeStyle.Minimal }
+
+/**
+ * 液态玻璃主题专用的 Kyant0 背景采样层。
+ * App 顶层在液态玻璃主题下提供，卡片表面据此绘制真实折射。
+ */
+val LocalKyantBackdrop = compositionLocalOf<KyantBackdrop?> { null }
 
 /* ---------------- 颜色：三套主题 ---------------- */
 
@@ -90,7 +101,8 @@ fun themeAccent(style: AppThemeStyle, isDark: Boolean): Color = when (style) {
  * 卡片表面：按主题分发。
  *
  *  - Paper        纯色卡片（clip + 背景 + 柔和阴影），无玻璃。
- *  - 其余         暂走 Miuix glassPanel（液态玻璃的 Kyant0 drawBackdrop 后续替换）。
+ *  - Minimal      Miuix glassPanel（低模糊、克制）。
+ *  - LiquidGlass  Kyant0 drawBackdrop（vibrancy + 轻模糊 + lens 折射，真实折射感）。
  *
  * 组件（ArbCard / CollapsibleCard 等）统一走这里，切换主题即切换表面。
  */
@@ -117,28 +129,59 @@ fun ThemeSurface(
                     .background(c.cardSolid),
             ) { content() }
         }
-        else -> {
-            // Minimal 与 LiquidGlass 暂时共用 Miuix 玻璃；
-            // LiquidGlass 的 Kyant0 drawBackdrop 在下一轮替换此分支。
-            val edgeStroke = remember(c.isDark) { GlassEdgeStrokes.forTheme(c.isDark) }
-            val flowLight by rememberTiltLightState(
-                base = EdgeLightSource(0.5f, 0.5f, 0.55f, intensity = 0.5f),
-                sensitivity = 0.15f,
-            )
-            Box(
-                modifier
-                    .clip(shape)
-                    .glassPanel(
-                        backdrop = backdrop,
-                        shape = GlassShape(24.dp),
-                        style = AppGlassStyle,
-                        material = AppGlass.forTheme(c.isDark),
-                        stroke = { edgeStroke.copy(primary = flowLight) },
-                        shadow = null,
-                        shading = true,
-                        fallback = Modifier.clip(shape),
+
+        AppThemeStyle.LiquidGlass -> {
+            val kyant = LocalKyantBackdrop.current
+            if (kyant != null) {
+                // 真实折射：先提亮饱和，再轻模糊（保持透明），最后 lens 弯折边缘
+                Box(
+                    modifier.drawBackdrop(
+                        backdrop = kyant,
+                        shape = { shape },
+                        effects = {
+                            vibrancy()
+                            blur(3.dp.toPx())
+                            lens(16.dp.toPx(), 32.dp.toPx())
+                        },
                     ),
-            ) { content() }
+                ) { content() }
+            } else {
+                MiuixGlassSurface(backdrop, c, shape, modifier) { content() }
+            }
+        }
+
+        AppThemeStyle.Minimal -> {
+            MiuixGlassSurface(backdrop, c, shape, modifier) { content() }
         }
     }
+}
+
+/** Miuix 玻璃表面（极简主题使用）。 */
+@Composable
+private fun MiuixGlassSurface(
+    backdrop: Backdrop,
+    c: ArbColors,
+    shape: RoundedCornerShape,
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val edgeStroke = remember(c.isDark) { GlassEdgeStrokes.forTheme(c.isDark) }
+    val flowLight by rememberTiltLightState(
+        base = EdgeLightSource(0.5f, 0.5f, 0.55f, intensity = 0.5f),
+        sensitivity = 0.15f,
+    )
+    Box(
+        modifier
+            .clip(shape)
+            .glassPanel(
+                backdrop = backdrop,
+                shape = GlassShape(24.dp),
+                style = AppGlassStyle,
+                material = AppGlass.forTheme(c.isDark),
+                stroke = { edgeStroke.copy(primary = flowLight) },
+                shadow = null,
+                shading = true,
+                fallback = Modifier.clip(shape),
+            ),
+    ) { content() }
 }
