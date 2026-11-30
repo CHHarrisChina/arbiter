@@ -82,6 +82,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -627,46 +630,28 @@ fun AppRoot(
                     isKernel -> KernelDetailPage(profile, backdrop, c) { showKernelDetail = false }
                     isPerm -> SpecialPermPage(backdrop, c, permState) { showSpecialPerm = false }
                     else -> {
-            AnimatedContent(
-                targetState = tab,
-                transitionSpec = {
-                    if (!animationsOn) {
-                        fadeIn(tween(1)) togetherWith fadeOut(tween(1))
-                    } else {
-                        // 纯淡入淡出：不做位移，减少切页时两页叠加渲染玻璃的负担
-                        fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
-                            fadeOut(tween(110, easing = LinearEasing))
-                    }
-                },
-                modifier = Modifier.fillMaxSize(),
-                label = "tab"
-            ) { t ->
-                when (t) {
-                    0 -> HomeTab(
-                        backdrop, c, effectiveProfile,
-                        onOpenKernel = { showKernelDetail = true },
-                        onRequestRoot = {
-                            scope.launch {
-                                logs += LogEntry("[root] 请求 su 授权，等待管理器确认…", LogKind.Info)
-                                val r = withContext(Dispatchers.IO) { SuBridge.requestRoot() }
-                                if (r.granted) {
-                                    rootGranted = true
-                                    logs += LogEntry("[root] 已获得 root · uid=${r.uid}", LogKind.Ok)
-                                } else {
-                                    logs += LogEntry("[root] 未获得 root：${r.error}", LogKind.Err)
-                                }
+            // 终端页常驻组合：TerminalView 是 AndroidView，随 tab 切换销毁重建会明显卡顿。
+            // 这里让终端页始终留在组合树里，只用透明度/层级切换可见性，View 只创建一次。
+            val terminalVisible = tab == 2
+            val terminalAlpha by animateFloatAsState(
+                targetValue = if (terminalVisible) 1f else 0f,
+                animationSpec = tween(if (animationsOn) 170 else 1),
+                label = "terminalAlpha",
+            )
+            Box(Modifier.fillMaxSize()) {
+                /* 常驻终端层：不可见时透明，并吞掉落到它身上的触摸，避免误触 */
+                Box(
+                    Modifier.fillMaxSize()
+                        .zIndex(if (terminalVisible) 2f else 0f)
+                        .graphicsLayer { alpha = terminalAlpha }
+                        .then(
+                            if (terminalVisible) Modifier
+                            else Modifier.pointerInput(Unit) {
+                                awaitPointerEventScope { while (true) { awaitPointerEvent() } }
                             }
-                        }
-                    )
-                    1 -> ExploitTab(
-                        backdrop, c, effectiveProfile, permState,
-                        onOpenSpecialPerm = {
-                            permState = PermProbe.probe(ctx)
-                            showSpecialPerm = true
-                        },
-                        onJumpImageTool = { openImageTool = true; tab = 2 }
-                    )
-                    2 -> TerminalTab(
+                        )
+                ) {
+                    TerminalTab(
                         backdrop, c, logs,
                         openImageTool = openImageTool,
                         onImageToolConsumed = { openImageTool = false },
@@ -686,12 +671,56 @@ fun AppRoot(
                             }
                         }
                     )
-                    else -> SettingsTab(
-                        backdrop, c, themeMode, onThemeMode, themeStyle, onThemeStyle,
-                        animationsOn, onAnimationsToggle,
-                        autoRootOnBoot = autoRootOnBoot,
-                        onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot }
-                    )
+                }
+
+                /* 其他页面 */
+                AnimatedContent(
+                    targetState = if (terminalVisible) -1 else tab,
+                    transitionSpec = {
+                        if (!animationsOn) {
+                            fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                        } else {
+                            // 纯淡入淡出：不做位移，减少切页时两页叠加渲染玻璃的负担
+                            fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
+                                fadeOut(tween(110, easing = LinearEasing))
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize().zIndex(if (terminalVisible) 0f else 1f),
+                    label = "tab"
+                ) { t ->
+                    when (t) {
+                        0 -> HomeTab(
+                            backdrop, c, effectiveProfile,
+                            onOpenKernel = { showKernelDetail = true },
+                            onRequestRoot = {
+                                scope.launch {
+                                    logs += LogEntry("[root] 请求 su 授权，等待管理器确认…", LogKind.Info)
+                                    val r = withContext(Dispatchers.IO) { SuBridge.requestRoot() }
+                                    if (r.granted) {
+                                        rootGranted = true
+                                        logs += LogEntry("[root] 已获得 root · uid=${r.uid}", LogKind.Ok)
+                                    } else {
+                                        logs += LogEntry("[root] 未获得 root：${r.error}", LogKind.Err)
+                                    }
+                                }
+                            }
+                        )
+                        1 -> ExploitTab(
+                            backdrop, c, effectiveProfile, permState,
+                            onOpenSpecialPerm = {
+                                permState = PermProbe.probe(ctx)
+                                showSpecialPerm = true
+                            },
+                            onJumpImageTool = { openImageTool = true; tab = 2 }
+                        )
+                        3 -> SettingsTab(
+                            backdrop, c, themeMode, onThemeMode, themeStyle, onThemeStyle,
+                            animationsOn, onAnimationsToggle,
+                            autoRootOnBoot = autoRootOnBoot,
+                            onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot }
+                        )
+                        else -> Box(Modifier.fillMaxSize())
+                    }
                 }
             }
                     }
