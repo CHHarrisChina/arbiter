@@ -464,6 +464,8 @@ class MainActivity : ComponentActivity() {
             }
             var themeMode by remember { mutableStateOf(ThemeMode.Light) }
             var themeStyle by remember { mutableStateOf(AppThemeStyle.Minimal) }
+            // 壁纸独立于主题：默认跟随主题，也可选内置或从相册自定义
+            var wallpaperChoice by remember { mutableStateOf<WallpaperChoice>(WallpaperChoice.ThemeDefault) }
             var animationsOn by remember { mutableStateOf(true) }
             val sysDark = isSystemInDarkTheme()
             val isDark = when (themeMode) {
@@ -482,6 +484,8 @@ class MainActivity : ComponentActivity() {
                         onThemeMode = { themeMode = it },
                         themeStyle = themeStyle,
                         onThemeStyle = { themeStyle = it },
+                        wallpaperChoice = wallpaperChoice,
+                        onWallpaperChoice = { wallpaperChoice = it },
                         animationsOn = animationsOn,
                         onAnimationsToggle = { animationsOn = !animationsOn },
                     )
@@ -500,6 +504,8 @@ fun AppRoot(
     onThemeMode: (ThemeMode) -> Unit,
     themeStyle: AppThemeStyle,
     onThemeStyle: (AppThemeStyle) -> Unit,
+    wallpaperChoice: WallpaperChoice,
+    onWallpaperChoice: (WallpaperChoice) -> Unit,
     animationsOn: Boolean,
     onAnimationsToggle: () -> Unit,
 ) {
@@ -515,17 +521,21 @@ fun AppRoot(
     val kyantBackdrop = rememberKyantLayerBackdrop()
     val c = themeColors(themeStyle, isDark)
     val ctx = LocalContext.current
-    // 壁纸：用户自定义优先，否则用主题默认壁纸。
-    // 液态玻璃主题配纹理壁纸（折射可见），且跟随深浅色：浅色亮底、深色深蓝底。
-    val customWallpaper = LocalWallpaper.current
-    val themeDefaultWallpaper = if (themeStyle == AppThemeStyle.LiquidGlass) {
-        remember(isDark) {
-            val asset = if (isDark) "wallpaper/wallpaper-liquid-B.webp"
-            else "wallpaper/wallpaper-liquid-light.webp"
-            loadBuiltinWallpaper(ctx, asset)
+    // 壁纸解析：用户自定义 > 选中的内置 > 主题默认。
+    // 液态玻璃主题默认配纹理壁纸（折射可见），并跟随深浅色。
+    val wallpaper = remember(wallpaperChoice, themeStyle, isDark) {
+        when (wallpaperChoice) {
+            is WallpaperChoice.Builtin -> {
+                val bw = builtinWallpaperById(wallpaperChoice.id)
+                if (bw != null) loadBuiltinWallpaper(ctx, bw.asset) else null
+            }
+            is WallpaperChoice.Custom -> wallpaperChoice.bitmap
+            WallpaperChoice.ThemeDefault -> {
+                val asset = themeDefaultWallpaperAsset(themeStyle, isDark)
+                if (asset != null) loadBuiltinWallpaper(ctx, asset) else null
+            }
         }
-    } else null
-    val wallpaper = customWallpaper ?: themeDefaultWallpaper
+    }
     // 特殊权限状态：先占位，异步探测（避免启动卡 UI）
     var permState by remember { mutableStateOf(PermProbe.empty()) }
     var profile by remember { mutableStateOf(DeviceProbe.empty()) }
@@ -715,6 +725,7 @@ fun AppRoot(
                         )
                         3 -> SettingsTab(
                             backdrop, c, themeMode, onThemeMode, themeStyle, onThemeStyle,
+                            wallpaperChoice, onWallpaperChoice,
                             animationsOn, onAnimationsToggle,
                             autoRootOnBoot = autoRootOnBoot,
                             onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot }
@@ -1968,11 +1979,29 @@ fun SettingsTab(
     onThemeMode: (ThemeMode) -> Unit,
     themeStyle: AppThemeStyle,
     onThemeStyle: (AppThemeStyle) -> Unit,
+    wallpaperChoice: WallpaperChoice,
+    onWallpaperChoice: (WallpaperChoice) -> Unit,
     animationsOn: Boolean,
     onAnimationsToggle: () -> Unit,
     autoRootOnBoot: Boolean = false,
     onAutoRootToggle: () -> Unit = {},
 ) {
+    val ctx = LocalContext.current
+    var wallpaperMsg by remember { mutableStateOf<String?>(null) }
+    // 相册选图（自定义壁纸）
+    val pickWallpaper = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val bmp = loadWallpaperFromUri(ctx, uri)
+            if (bmp != null) {
+                onWallpaperChoice(WallpaperChoice.Custom(bmp))
+                wallpaperMsg = "已应用自定义壁纸"
+            } else {
+                wallpaperMsg = "图片读取失败"
+            }
+        }
+    }
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
@@ -1985,6 +2014,72 @@ fun SettingsTab(
             ThemeStyleRow(c, themeStyle, onThemeStyle)
         }
         Spacer(Modifier.height(16.dp))
+
+        /* 背景壁纸（独立于主题） */
+        ArbCard(backdrop, c) {
+            Text("背景壁纸", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "背景与主题相互独立，可自由更换",
+                color = c.sub.copy(alpha = 0.8f), fontSize = 10.5.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            // 内置壁纸横排
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WallpaperThumb("跟随主题", c, wallpaperChoice is WallpaperChoice.ThemeDefault) {
+                    onWallpaperChoice(WallpaperChoice.ThemeDefault)
+                }
+                BUILTIN_WALLPAPERS.forEach { bw ->
+                    WallpaperThumb(
+                        bw.label, c,
+                        wallpaperChoice is WallpaperChoice.Builtin &&
+                            (wallpaperChoice as WallpaperChoice.Builtin).id == bw.id
+                    ) {
+                        onWallpaperChoice(WallpaperChoice.Builtin(bw.id))
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallActionButton("从相册选择", c) {
+                    pickWallpaper.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                }
+                SmallActionButton("恢复默认", c) {
+                    onWallpaperChoice(WallpaperChoice.ThemeDefault)
+                    wallpaperMsg = "已恢复主题默认背景"
+                }
+            }
+            wallpaperMsg?.let { msg ->
+                Spacer(Modifier.height(8.dp))
+                Text(msg, color = c.accent, fontSize = 10.5.sp)
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
+        /* 主题包（预留：后续接 .arb 解析） */
+        ArbCard(backdrop, c) {
+            Text("主题包", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "导入 .arb 主题包，扩展更多风格与配色",
+                color = c.sub.copy(alpha = 0.8f), fontSize = 10.5.sp
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallActionButton("导入主题包", c) {
+                    wallpaperMsg = "主题包导入即将支持"
+                }
+                SmallActionButton("管理已安装", c) {
+                    wallpaperMsg = "已安装主题管理即将支持"
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
         ArbCard(backdrop, c) {
             Text("动效", color = c.sub, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
@@ -2076,6 +2171,45 @@ fun ThemeStyleRow(c: ArbColors, current: AppThemeStyle, onChange: (AppThemeStyle
                 )
             }
         }
+    }
+}
+
+/** 壁纸缩略选项（文字标签 + 选中边框） */
+@Composable
+fun WallpaperThumb(label: String, c: ArbColors, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) c.accent.copy(alpha = 0.16f) else Color.Transparent)
+            .border(
+                1.dp,
+                if (selected) c.accent.copy(alpha = 0.5f) else c.sub.copy(alpha = 0.18f),
+                RoundedCornerShape(12.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+    ) {
+        Text(
+            label,
+            color = if (selected) c.accent else c.sub,
+            fontSize = 10.5.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+        )
+    }
+}
+
+/** 小操作按钮 */
+@Composable
+fun SmallActionButton(label: String, c: ArbColors, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(c.accent.copy(alpha = 0.12f))
+            .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+            .clickable { onClick() }
+            .padding(horizontal = 12.dp, vertical = 7.dp)
+    ) {
+        Text(label, color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
     }
 }
 
