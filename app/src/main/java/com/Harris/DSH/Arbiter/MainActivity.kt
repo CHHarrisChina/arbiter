@@ -507,10 +507,15 @@ fun AppRoot(
     val kyantBackdrop = rememberKyantLayerBackdrop()
     val c = themeColors(themeStyle, isDark)
     val ctx = LocalContext.current
-    // 壁纸：用户自定义优先，否则用主题默认壁纸（液态玻璃配纹理壁纸，折射可见）
+    // 壁纸：用户自定义优先，否则用主题默认壁纸。
+    // 液态玻璃主题配纹理壁纸（折射可见），且跟随深浅色：浅色亮底、深色深蓝底。
     val customWallpaper = LocalWallpaper.current
     val themeDefaultWallpaper = if (themeStyle == AppThemeStyle.LiquidGlass) {
-        remember { loadBuiltinWallpaper(ctx, "wallpaper/wallpaper-liquid-B.webp") }
+        remember(isDark) {
+            val asset = if (isDark) "wallpaper/wallpaper-liquid-B.webp"
+            else "wallpaper/wallpaper-liquid-light.webp"
+            loadBuiltinWallpaper(ctx, asset)
+        }
     } else null
     val wallpaper = customWallpaper ?: themeDefaultWallpaper
     // 特殊权限状态：先占位，异步探测（避免启动卡 UI）

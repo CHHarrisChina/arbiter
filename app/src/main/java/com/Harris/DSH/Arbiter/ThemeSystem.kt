@@ -133,7 +133,8 @@ fun ThemeSurface(
         AppThemeStyle.LiquidGlass -> {
             val kyant = LocalKyantBackdrop.current
             if (kyant != null) {
-                // 真实折射：先提亮饱和，再轻模糊（保持透明），最后 lens 弯折边缘
+                // 真实折射：先提亮饱和，再轻模糊（保持透明），最后 lens 弯折边缘。
+                // onDrawSurface 叠一层极淡白，避免玻璃区域比背景暗。
                 Box(
                     modifier.drawBackdrop(
                         backdrop = kyant,
@@ -142,6 +143,9 @@ fun ThemeSurface(
                             vibrancy()
                             blur(3.dp.toPx())
                             lens(16.dp.toPx(), 32.dp.toPx())
+                        },
+                        onDrawSurface = {
+                            drawRect(Color.White.copy(alpha = if (c.isDark) 0.03f else 0.10f))
                         },
                     ),
                 ) { content() }
