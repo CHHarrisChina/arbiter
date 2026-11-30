@@ -9,19 +9,21 @@ import java.io.File
  * 系统负载高时调度抖动变大，命中率会明显下降。
  * 所以在开始提权前，应该让用户看到当前负载，并建议降到一个安全阈值以下。
  *
- * 数据来源（普通应用即可读取，无需 root）：
- *  - `/proc/loadavg`    1 分钟平均负载（需要除以 CPU 核心数归一化）
- *  - `/proc/meminfo`    已用内存比例
+ * CPU 数据来源：`/proc/stat` 的 cpu 行两次采样差值。
+ * 注意不要用 `/proc/loadavg`——那是运行队列长度（可远超核心数），
+ * 不是 CPU 使用率，除以核心数会得到荒谬的数值。
+ *
+ * 内存来源：`/proc/meminfo`（MemTotal / MemAvailable）。
+ * 两者普通应用均可读取，无需 root。
  */
 data class SystemLoad(
-    /** CPU 负载 0..1（1 分钟平均 / 核心数） */
+    /** CPU 使用率 0..1（来自 /proc/stat 差值） */
     val cpu: Float,
     /** 内存使用率 0..1 */
     val mem: Float,
     /** 综合负载 0..1（CPU 0.6 + 内存 0.4） */
     val overall: Float,
 ) {
-    /** 负载等级：低 / 中 / 高 */
     val level: LoadLevel
         get() = when {
             overall < 0.45f -> LoadLevel.Low
@@ -41,21 +43,47 @@ enum class LoadLevel(val label: String) {
     High("偏高"),
 }
 
-/** 读取当前系统负载。 */
-fun readSystemLoad(): SystemLoad {
-    val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+/** 上一次 /proc/stat 采样（用于算 CPU 增量）。 */
+private var lastTotal = 0L
+private var lastIdle = 0L
 
-    // /proc/loadavg: "0.85 0.62 0.48 1/1234 5678"
-    val load1 = runCatching {
-        File("/proc/loadavg").readText().trim()
-            .split(Regex("\\s+"))
-            .firstOrNull()
-            ?.toFloatOrNull() ?: 0f
-    }.getOrDefault(0f)
-    val cpu = (load1 / cores).coerceIn(0f, 1f)
+/**
+ * 从 /proc/stat 第一行计算 CPU 使用率。
+ *
+ * 格式：`cpu  user nice system idle iowait irq softirq steal guest guest_nice`
+ * 我们只需要 total 和 idle，两次差值相除得到这段时间的占用率。
+ */
+private fun readCpuPercent(): Float {
+    val line = runCatching {
+        File("/proc/stat").useLines { lines ->
+            lines.firstOrNull { it.startsWith("cpu ") }
+        }
+    }.getOrNull() ?: return 0f
 
-    // /proc/meminfo: "MemTotal:  12345678 kB"
-    val mem = runCatching {
+    val parts = line.trim().split(Regex("\\s+")).drop(1)
+    if (parts.size < 4) return 0f
+    val nums = parts.mapNotNull { it.toLongOrNull() }
+    if (nums.size < 4) return 0f
+
+    // user nice system idle iowait irq softirq steal
+    val idle = nums[3] + (nums.getOrNull(4) ?: 0L)   // idle + iowait
+    val total = nums.take(8).sum()
+
+    val prevTotal = lastTotal
+    val prevIdle = lastIdle
+    lastTotal = total
+    lastIdle = idle
+
+    if (prevTotal == 0L) return 0f                    // 首次采样没有对比基准
+    val dTotal = total - prevTotal
+    val dIdle = idle - prevIdle
+    if (dTotal <= 0L) return 0f
+    return ((dTotal - dIdle).toFloat() / dTotal).coerceIn(0f, 1f)
+}
+
+/** 从 /proc/meminfo 计算内存使用率。 */
+private fun readMemPercent(): Float {
+    return runCatching {
         val lines = File("/proc/meminfo").readLines()
         fun kb(key: String): Long = lines
             .firstOrNull { it.startsWith(key) }
@@ -66,14 +94,19 @@ fun readSystemLoad(): SystemLoad {
         val avail = kb("MemAvailable")
         if (total > 0L) ((total - avail).toFloat() / total).coerceIn(0f, 1f) else 0f
     }.getOrDefault(0f)
+}
 
+/** 读取当前系统负载（每次调用会推进 CPU 采样窗口）。 */
+fun readSystemLoad(): SystemLoad {
+    val cpu = readCpuPercent()
+    val mem = readMemPercent()
     val overall = (cpu * 0.6f + mem * 0.4f).coerceIn(0f, 1f)
     return SystemLoad(cpu = cpu, mem = mem, overall = overall)
 }
 
 /**
  * 提权准备项：告诉用户「还差什么才能开始」。
- * 权重合计 1.0，进度条据此计算。
+ * 权重合计 1.0，进度环据此计算。
  */
 data class ReadinessItem(
     val name: String,

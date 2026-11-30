@@ -733,6 +733,12 @@ fun AppRoot(
                         0 -> HomeTab(
                             backdrop, c, effectiveProfile, systemLoad,
                             onOpenKernel = { showKernelDetail = true },
+                            onRequestShizuku = {
+                                // 跳转 Shizuku 授权申请
+                                (ctx as? android.app.Activity)?.let {
+                                    ShizukuExecutor.requestPermission(it, SHIZUKU_PERM_REQUEST)
+                                }
+                            },
                             onRequestRoot = {
                                 scope.launch {
                                     logs += LogEntry("[root] 请求 su 授权，等待管理器确认…", LogKind.Info)
@@ -949,6 +955,7 @@ fun HomeTab(
     systemLoad: SystemLoad,
     onOpenKernel: () -> Unit = {},
     onRequestRoot: () -> Unit = {},
+    onRequestShizuku: () -> Unit = {},
 ) {
     // 入场动画：整页元素依次淡入上浮，避免「啪」一下全出现
     var entered by remember { mutableStateOf(false) }
@@ -1053,6 +1060,11 @@ fun HomeTab(
                         )
                     }
                 }
+
+                Spacer(Modifier.height(12.dp))
+
+                // 提权准备明细：解释环上百分比的构成，未授权项可点击前往
+                ReadinessDetail(readinessItems, c, onRequestShizuku)
 
                 Spacer(Modifier.height(14.dp))
 
@@ -1209,6 +1221,67 @@ fun StatusRing(
                 fontWeight = FontWeight.Bold,
             )
             Text(centerSub, color = c.sub, fontSize = 8.5.sp)
+        }
+    }
+}
+
+/** 提权准备明细：解释环上百分比的构成，未授权项可点击前往授权 */
+@Composable
+fun ReadinessDetail(
+    items: List<ReadinessItem>,
+    c: ArbColors,
+    onRequestShizuku: () -> Unit,
+) {
+    val missing = items.filter { !it.ok }
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (c.isDark) Color(0x0EFFFFFF) else Color(0x081E3A5F))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        items.forEachIndexed { i, item ->
+            if (i > 0) Spacer(Modifier.height(7.dp))
+            val tappable = !item.ok && item.name.startsWith("Shizuku")
+            Row(
+                Modifier.fillMaxWidth()
+                    .then(
+                        if (tappable) Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onRequestShizuku() }
+                        else Modifier
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
+                        .background(if (item.ok) c.accent else c.sub.copy(alpha = 0.3f))
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    item.name,
+                    color = if (item.ok) c.text else c.sub,
+                    fontSize = 11.sp
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "${(item.weight * 100).toInt()}%",
+                    color = c.sub.copy(alpha = 0.7f), fontSize = 9.5.sp
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (item.ok) "✓" else "待授权",
+                    color = if (item.ok) c.accent else WARN,
+                    fontSize = 9.5.sp,
+                    fontWeight = if (item.ok) FontWeight.Bold else FontWeight.Normal
+                )
+            }
+        }
+        if (missing.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "缺少 ${missing.size} 项 · 百分比 = 已完成项权重之和",
+                color = c.sub.copy(alpha = 0.65f), fontSize = 9.sp
+            )
         }
     }
 }
