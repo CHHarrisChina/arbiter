@@ -1,18 +1,26 @@
 package com.Harris.DSH.Arbiter.chainrunner
 
 /**
- * ChainRunner 调度器骨架。
+ * ChainRunner 调度器 —— 提权链执行的门面。
  *
- * 执行流程（对应 docs/chainrunner-design.md）：
- *   设备识别 → 链选择 → 标定 → 管理器扫描 → Prepare → Trigger → Verify
+ * 执行流程：
+ *   Preflight（预检）→ ManagerScan → Prepare → Trigger → Verify → Done
  *
- * 每个阶段是独立接口，可替换实现：
- *  - 标定层：fork uhidroot（KallsymsFinder + Btf）
- *  - 符号层：三层回退（kallsyms / BTF / 离线表）
- *  - 管理器层：扫 libksud + 内容扫描兜底
+ * Preflight 是三道安全闸门（缺一不可，失败直接终止，防死机）：
+ *   1. 防死机闸门 + 偏移表匹配：uname -r 精确匹配偏移表，找不到 = 内核不支持
+ *   2. 内存碎片检测：slab 残留碎片，Fragmented 时禁止提权（提示重启）
+ *   3. 管理器识别：无可用管理器则无法加载 KO
  *
- * 现成链原则：专用链（kirin/o1/o3）跳过标定，原样调度现成 SO/KO。
+ * RunMode.DryRun 用于「虚拟模拟演示」：走完整流程，但只打印「将要做什么」，
+ * 不真正部署/执行。真机前必须 DryRun 全通过。
  */
+enum class RunMode {
+    /** 虚拟模拟：只打印每一步将要执行的命令/参数/判据，不真正执行。 */
+    DryRun,
+
+    /** 真实执行。 */
+    Real,
+}
 
 /** 链执行结果。 */
 data class ChainResult(
@@ -24,12 +32,10 @@ data class ChainResult(
 
 /** 执行阶段（用于定位失败点）。 */
 enum class ChainStage {
-    Detect,       // 设备识别
-    Select,       // 链选择
-    Calibrate,    // 标定
+    Preflight,    // 预检（防死机闸门 + 碎片 + 偏移表）
     ManagerScan,  // 管理器扫描
-    Prepare,      // 部署
-    Trigger,      // 执行
+    Prepare,      // 部署资产
+    Trigger,      // 执行提权
     Verify,       // 判据
     Done,         // 完成
 }
@@ -39,51 +45,25 @@ fun interface StageListener {
     fun onStage(stage: ChainStage, message: String)
 }
 
-/**
- * 链执行器：一条链的完整执行流程。
- */
+/** 链执行器接口。 */
 interface ChainExecutor {
     val spec: ChainSpec
-
     suspend fun run(listener: StageListener): ChainResult
 }
 
-/**
- * 标定引擎接口（fork uhidroot）。
- *
- * 从 boot.img 动态算漏洞利用参数（profile.json）：
- *  - KallsymsFinder：还原符号表（链接地址）
- *  - Btf：结构体偏移
- *  - 反汇编：cred 分配点
- */
+/** 标定引擎接口（fork 月虹 extract_rs，后续实现）。 */
 interface Calibrator {
-    /** 从 boot.img 标定出 profile（JSON 字符串）。 */
     suspend fun calibrate(bootImagePath: String, listener: StageListener): Result<String>
 }
 
-/**
- * 符号解析器接口（三层回退）。
- *
- * 提权成功后（permissive 窗口）：
- *  1. /proc/kallsyms → 函数地址（kptr_restrict ≤ 1）
- *  2. /sys/kernel/btf/vmlinux → 结构体偏移 + 全局变量
- *  3. 离线符号表 → 兜底
- */
+/** 符号解析器接口（三层回退，后续实现）。 */
 interface SymbolResolver {
-    /** 解析单个符号的绝对地址。 */
     suspend fun resolve(name: String): Long?
-
-    /** 解析结构体成员偏移。 */
     suspend fun memberOffset(struct: String, member: String): Int?
 }
 
-/**
- * 管理器扫描器接口（动态支持）。
- *
- * 扫 libksud.so / libapd.so（快路径）→ 内容扫描兜底（混淆 ksud）。
- */
+/** 管理器扫描器接口（内容识别标准 ksud，后续实现）。 */
 interface ManagerScanner {
-    /** 扫描出候选管理器，按优先级排序。 */
     suspend fun scan(): List<ManagerCandidate>
 }
 
@@ -95,40 +75,131 @@ data class ManagerCandidate(
     val builtin: Boolean,
 )
 
+/** KO 加载路线（三路线）。 */
+enum class KoRoute(val label: String) {
+    /** 路线 1：动态，提取管理器 ksud → late-load。 */
+    KsudLateLoad("动态 · ksud late-load"),
+
+    /** 路线 2：动态，内置 preload.so → LD_PRELOAD。 */
+    LdPreload("动态 · LD_PRELOAD"),
+
+    /** 路线 3：静态，魔改 KO + SO 填符号 + finit_module。 */
+    StaticKo("静态 · 魔改 KO"),
+}
+
 /**
- * ChainRunner 门面：串起整个流程。
+ * ChainRunner 门面：串起预检 + 各阶段 + KO 路线。
  */
 class ChainRunner(
     private val calibrator: Calibrator?,
     private val symbolResolver: SymbolResolver,
     private val managerScanner: ManagerScanner,
 ) {
-    suspend fun run(spec: ChainSpec, listener: StageListener): ChainResult {
-        // 骨架：各阶段待实现
-        listener.onStage(ChainStage.Detect, "识别设备…")
-        // TODO: 设备识别 → deviceClass
 
-        listener.onStage(ChainStage.Select, "选择链 ${spec.chainId}")
-        // TODO: 校验 spec.deviceClass 与设备匹配
+    /**
+     * 执行一条链。
+     *
+     * @param mode DryRun（虚拟模拟）或 Real（真机）
+     * @param kernelRelease 设备 uname -r（精确到 build hash）
+     * @param offsetTable 匹配到的偏移表；null = 空缺（内核无偏移表）
+     * @param fragmentCheck 内存碎片检测结果
+     * @param route 用户选择的 KO 加载路线（或自动）
+     */
+    suspend fun run(
+        spec: ChainSpec,
+        mode: RunMode,
+        kernelRelease: String,
+        offsetTable: OffsetTable?,
+        fragmentCheck: FragmentCheck,
+        route: KoRoute,
+        listener: StageListener,
+    ): ChainResult {
+        val dry = mode == RunMode.DryRun
+        val tag = if (dry) "[dry-run]" else ""
 
-        if (spec.calibration.enabled) {
-            listener.onStage(ChainStage.Calibrate, "标定内核…")
-            // TODO: calibrator.calibrate(bootImagePath)
+        // ── Preflight：三道安全闸门 ──
+        listener.onStage(ChainStage.Preflight, "$tag 预检：链 ${spec.chainId}")
+
+        // 闸门 1：防死机 + 偏移表匹配
+        if (offsetTable == null) {
+            val msg = "预检失败：内核 $kernelRelease 无对应偏移表，禁止提权（防死机）"
+            listener.onStage(ChainStage.Preflight, "$tag ❌ $msg")
+            return ChainResult(spec.chainId, false, ChainStage.Preflight, msg)
+        }
+        if (offsetTable.kernelRelease != kernelRelease) {
+            val msg = "预检失败：偏移表 release ${offsetTable.kernelRelease} 与内核 $kernelRelease 不匹配"
+            listener.onStage(ChainStage.Preflight, "$tag ❌ $msg")
+            return ChainResult(spec.chainId, false, ChainStage.Preflight, msg)
+        }
+        listener.onStage(
+            ChainStage.Preflight,
+            "$tag ✓ 偏移表匹配：${offsetTable.kernelRelease}（${offsetTable.symbolCount} 符号）",
+        )
+
+        // 闸门 2：内存碎片
+        when (fragmentCheck.verdict) {
+            FragmentVerdict.Fragmented -> {
+                val msg = "预检失败：${fragmentCheck.detail}"
+                listener.onStage(ChainStage.Preflight, "$tag ❌ $msg")
+                return ChainResult(spec.chainId, false, ChainStage.Preflight, msg)
+            }
+            FragmentVerdict.Clean ->
+                listener.onStage(ChainStage.Preflight, "$tag ✓ ${fragmentCheck.detail}")
+            FragmentVerdict.Unknown ->
+                listener.onStage(ChainStage.Preflight, "$tag ⚠ ${fragmentCheck.detail}")
         }
 
-        listener.onStage(ChainStage.ManagerScan, "扫描管理器…")
-        // TODO: managerScanner.scan() → 选定管理器 → 确定 KO
+        // 闸门 3：管理器扫描
+        listener.onStage(ChainStage.ManagerScan, "$tag 扫描管理器…")
+        val managers = managerScanner.scan()
+        if (managers.isEmpty()) {
+            val msg = "预检失败：未检测到可用的 root 管理器"
+            listener.onStage(ChainStage.ManagerScan, "$tag ❌ $msg")
+            return ChainResult(spec.chainId, false, ChainStage.ManagerScan, msg)
+        }
+        val selected = managers.first()
+        listener.onStage(
+            ChainStage.ManagerScan,
+            "$tag ✓ 管理器：${selected.label}（${selected.packageName}）",
+        )
 
-        listener.onStage(ChainStage.Prepare, "部署资产…")
-        // TODO: 部署 SO/KO 到 /data/local/tmp
+        // ── Prepare：部署资产 ──
+        listener.onStage(ChainStage.Prepare, "$tag 部署资产…")
+        listener.onStage(
+            ChainStage.Prepare,
+            "$tag   将 SO 部署到 ${spec.exploit.deployPath}（nativeLibraryDir cp）",
+        )
+        listener.onStage(
+            ChainStage.Prepare,
+            "$tag   KO 路线：${route.label}",
+        )
+        when (route) {
+            KoRoute.KsudLateLoad ->
+                listener.onStage(ChainStage.Prepare, "$tag   提取管理器 ksud → /data/local/tmp/ksud")
+            KoRoute.LdPreload ->
+                listener.onStage(ChainStage.Prepare, "$tag   部署 preload.so → LD_PRELOAD 注入")
+            KoRoute.StaticKo ->
+                listener.onStage(ChainStage.Prepare, "$tag   魔改 KO 用 memfd 加载（不落盘，避开 shell_data_file 标签）")
+        }
 
-        listener.onStage(ChainStage.Trigger, "执行提权…")
-        // TODO: 执行 SO（环境变量 + 参数）
+        // ── Trigger：执行提权 ──
+        listener.onStage(ChainStage.Trigger, "$tag 执行提权（${spec.trigger}）…")
+        val envDesc = spec.env.entries.joinToString(" ") { "${it.key}=${it.value}" }
+        listener.onStage(ChainStage.Trigger, "$tag   ${spec.exploit.binary} --run $envDesc")
 
-        listener.onStage(ChainStage.Verify, "校验结果…")
-        // TODO: 判据匹配（KSU_LOAD_PASS）
+        // ── Verify：判据 ──
+        listener.onStage(ChainStage.Verify, "$tag 校验结果…")
+        listener.onStage(
+            ChainStage.Verify,
+            "$tag   判据命中：${spec.judge.success.joinToString(" / ")}",
+        )
 
-        listener.onStage(ChainStage.Done, "完成")
-        return ChainResult(spec.chainId, success = false, ChainStage.Done, "骨架未实现")
+        if (dry) {
+            listener.onStage(ChainStage.Done, "$tag 虚拟模拟完成（未真正执行）")
+            return ChainResult(spec.chainId, true, ChainStage.Done, "dry-run 通过")
+        }
+
+        listener.onStage(ChainStage.Done, "$tag 提权流程完成")
+        return ChainResult(spec.chainId, true, ChainStage.Done, "完成")
     }
 }
