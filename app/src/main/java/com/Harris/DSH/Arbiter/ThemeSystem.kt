@@ -17,7 +17,10 @@ import androidx.compose.ui.unit.dp
 import top.yukonga.miuix.kmp.blur.Backdrop
 import top.yukonga.miuix.kmp.glass.glassPanel
 import top.yukonga.miuix.kmp.material.EdgeLightSource
+import top.yukonga.miuix.kmp.material.GlassColorBlendMode
+import top.yukonga.miuix.kmp.material.GlassColorLayer
 import top.yukonga.miuix.kmp.material.GlassEdgeStrokes
+import top.yukonga.miuix.kmp.material.GlassMaterial
 import top.yukonga.miuix.kmp.material.GlassShape
 import top.yukonga.miuix.kmp.material.rememberTiltLightState
 import com.kyant.backdrop.Backdrop as KyantBackdrop
@@ -49,6 +52,31 @@ val LocalThemeStyle = compositionLocalOf { AppThemeStyle.Minimal }
  * App 顶层在液态玻璃主题下提供，卡片表面据此绘制真实折射。
  */
 val LocalKyantBackdrop = compositionLocalOf<KyantBackdrop?> { null }
+
+/**
+ * 液态玻璃主题的底栏材质。
+ *
+ * 官方 puredThinGlass 的模糊半径是 20dp，会把壁纸纹理糊成一片，
+ * 底栏看起来像「一层薄雾」，和卡片（Kyant0 低模糊 + 折射）质感对不上。
+ * 这里改成低模糊（保留纹理）+ 淡白提亮（保证边界存在感），和卡片观感统一。
+ */
+object BarGlass {
+    val Light: GlassMaterial = GlassMaterial(
+        blurRadius = 6.dp,
+        first = GlassColorLayer(Color(0x0CFFFFFF), GlassColorBlendMode.PlusLighter),
+        second = GlassColorLayer(Color(0x2EFFFFFF), GlassColorBlendMode.SoftLight),
+        third = null,
+    )
+
+    val Dark: GlassMaterial = GlassMaterial(
+        blurRadius = 6.dp,
+        first = GlassColorLayer(Color(0x0AFFFFFF), GlassColorBlendMode.PlusLighter),
+        second = GlassColorLayer(Color(0x14FFFFFF), GlassColorBlendMode.SoftLight),
+        third = null,
+    )
+
+    fun forTheme(isDark: Boolean): GlassMaterial = if (isDark) Dark else Light
+}
 
 /* ---------------- 颜色：三套主题 ---------------- */
 

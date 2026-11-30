@@ -406,6 +406,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 初始化 Shizuku 执行器（懒绑定需要 applicationContext）
         runCatching { ShizukuExecutor.init(this) }
+        // 终端预热：加载 JNI + 预建 emulator，避免首次切到终端页时卡顿
+        Thread {
+            runCatching { TerminalHolder.warmUp() }
+            runCatching { TerminalHolder.ensureEmulator() }
+        }.start()
         // Shizuku 监听：放到后台线程注册，避免拖慢首帧
         Thread {
             runCatching {
@@ -526,6 +531,15 @@ fun AppRoot(
     // 启动后异步跑真实探测，UI 先渲染
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
+            // 终端会话预热：先建好 shell 会话，切到终端页时无需等待
+            runCatching {
+                val em = TerminalHolder.ensureEmulator()
+                if (em != null) {
+                    TerminalHolder.switchSession(TerminalMode.AppShell) { bytes ->
+                        em.writeInput(bytes)
+                    }
+                }
+            }
             val p = runCatching { DeviceProbe.probe(ctx) }.getOrNull()
             val ps = runCatching { PermProbe.probe(ctx) }.getOrNull()
             withContext(Dispatchers.Main.immediate) {
@@ -561,11 +575,12 @@ fun AppRoot(
     Box(Modifier.fillMaxSize().background(c.bg)) {
         /* 背景层：渐变 + 柔和光斑，同时记录给玻璃采样。
            液态玻璃主题走 Kyant0 的采样层，其余走 Miuix。 */
+        /* 背景层：渐变/壁纸，同时记录给玻璃采样。
+           两套采样层都记录：卡片走 Kyant0，底栏与其它 Miuix 玻璃组件走 Miuix。 */
         Canvas(
-            Modifier.fillMaxSize().then(
-                if (themeStyle == AppThemeStyle.LiquidGlass) Modifier.kyantLayerBackdrop(kyantBackdrop)
-                else Modifier.layerBackdrop(backdrop)
-            )
+            Modifier.fillMaxSize()
+                .kyantLayerBackdrop(kyantBackdrop)
+                .layerBackdrop(backdrop)
         ) {
             val wp = wallpaper
             if (wp != null) {
@@ -2283,9 +2298,12 @@ fun GlassBottomBar(
             selectedIndex = tab,
             onSelect = onClick,
             backdrop = backdrop,
-            // 底栏要比内容卡片更亮、更有存在感，否则和背景糊在一起看不清
+            // 底栏比内容卡片更亮、更有存在感，否则和背景糊在一起看不清。
+            // 液态玻璃主题下用 BarGlass（低模糊，保留壁纸纹理），与卡片质感统一。
             style = AppGlassStyle,
-            material = GlassMaterials.puredThinGlass(isDark),
+            material = if (LocalThemeStyle.current == AppThemeStyle.LiquidGlass)
+                BarGlass.forTheme(isDark)
+            else GlassMaterials.puredThinGlass(isDark),
             // 极淡描边勾轮廓（不刺眼）
             stroke = GlassEdgeStrokes.forTheme(isDark),
             shadow = null,
