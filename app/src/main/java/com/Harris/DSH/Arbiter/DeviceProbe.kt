@@ -192,6 +192,10 @@ object DeviceProbe {
             notes[meta.id] = noteFor(meta, st, kernel, spl)
         }
 
+        // 管理器探测：扫描已装应用（静态清单 + 多特征动态识别）
+        val managers = runCatching { ManagerDetector.detect(context) }.getOrDefault(emptyList())
+        val primaryManager = managers.firstOrNull()
+
         return DeviceProfile(
             model = model,
             kernel = kernel,
@@ -199,10 +203,10 @@ object DeviceProbe {
             androidVersion = androidVer,
             securityPatch = spl,
             shizukuReady = runCatching { ShizukuExecutor.hasPermission() }.getOrDefault(false),
-            managerInstalled = false,
-            managerName = null,
+            managerInstalled = managers.isNotEmpty(),
+            managerName = primaryManager?.label,
             hasRoot = false,
-            rootManager = null,
+            rootManager = primaryManager?.label,
             chainStates = states,
             chainNotes = notes,
             dedicatedMatches = probeDedicatedMatches(model),
