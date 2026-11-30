@@ -594,6 +594,8 @@ fun AppRoot(
     var terminalMode by remember { mutableStateOf(TerminalMode.AppShell) }
     // 提权方式选择器（流水线第一步：点「开始提权」→ 弹罗盘选链）
     var showChainPicker by remember { mutableStateOf(false) }
+    // 是否正在执行提权链（驱动首页「正在提权中 / 提权成功 / 管理器已加载」文案）
+    var exploiting by remember { mutableStateOf(false) }
     val effectiveProfile = remember(profile, rootGranted) {
         profile.copy(
             hasRoot = rootGranted,
@@ -739,6 +741,7 @@ fun AppRoot(
                     when (t) {
                         0 -> HomeTab(
                             backdrop, c, effectiveProfile, systemLoad,
+                            exploiting = exploiting,
                             onOpenKernel = { showKernelDetail = true },
                             onRequestShizuku = {
                                 // 跳转 Shizuku 授权申请
@@ -791,7 +794,13 @@ fun AppRoot(
         }
 
         /* 提权方式选择器（流水线第一步：点「开始提权」→ 罗盘选链） */
-        if (showChainPicker) {
+        AnimatedVisibility(
+            visible = showChainPicker,
+            enter = fadeIn(tween(200)) +
+                scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.92f),
+            exit = fadeOut(tween(150)) +
+                scaleOut(tween(200, easing = LinearEasing), targetScale = 0.94f),
+        ) {
             Box(
                 Modifier
                     .fillMaxSize()
@@ -805,8 +814,9 @@ fun AppRoot(
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp)
                         .clip(RoundedCornerShape(26.dp))
-                        .background(c.cardSolid)
-                        .border(1.dp, c.accent.copy(alpha = 0.25f), RoundedCornerShape(26.dp))
+                        // 半透明玻璃卡：让底层壁纸透上来，节点才能有真实折射感
+                        .background(c.cardSolid.copy(alpha = if (isDark) 0.90f else 0.88f))
+                        .border(1.dp, Color.White.copy(alpha = if (isDark) 0.16f else 0.55f), RoundedCornerShape(26.dp))
                         .clickable(enabled = true, onClick = {})
                         .padding(horizontal = 14.dp, vertical = 16.dp)
                 ) {
@@ -819,7 +829,7 @@ fun AppRoot(
                             Column {
                                 Text("选择提权方式", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(2.dp))
-                                Text("可用链已按优先级排列 · 点击发光节点", color = c.sub, fontSize = 10.5.sp)
+                                Text("可用链已按优先级排列 · 拖动节点到中心", color = c.sub, fontSize = 10.5.sp)
                             }
                             Box(
                                 Modifier.size(30.dp).clip(CircleShape)
@@ -1013,6 +1023,7 @@ fun HomeTab(
     c: ArbColors,
     profile: DeviceProfile,
     systemLoad: SystemLoad,
+    exploiting: Boolean = false,
     onOpenKernel: () -> Unit = {},
     onRequestRoot: () -> Unit = {},
     onRequestShizuku: () -> Unit = {},
@@ -1026,9 +1037,8 @@ fun HomeTab(
     val readyCount = profile.chainStates.values.count { it == ChainState.Ready }
     val notPorted = profile.chainStates.values.count { it == ChainState.NotPorted }
     val fixedCount = profile.chainStates.values.count { it == ChainState.Fixed }
-    // 提权准备进度：Shizuku 0.35 + root 授权 0.45 + 管理器 0.20
-    val readinessItems = readinessOf(profile).first
-    val readiness = readinessOf(profile).second
+    // 提权准备进度：Shizuku 0.35 + root 提权 0.45 + 管理器 0.20
+    val (readinessItems, readiness) = readinessOf(profile, inProgress = exploiting)
 
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
@@ -1162,7 +1172,7 @@ fun HomeTab(
 
         Spacer(Modifier.height(16.dp))
 
-        /* ── 提权罗盘 ── */
+        /* ── 提权链 ── */
         AnimatedVisibility(
             visible = entered,
             enter = fadeIn(tween(280, delayMillis = 90)) +
@@ -1170,23 +1180,23 @@ fun HomeTab(
         ) {
             ArbCard(backdrop, c) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("提权方式", color = c.sub, fontSize = 13.sp)
+                    Text("提权链", color = c.sub, fontSize = 13.sp)
                     Text(
                         "$readyCount 可用 · $fixedCount 已修复",
                         color = if (readyCount > 0) c.accent else c.sub,
                         fontSize = 10.5.sp
                     )
                 }
-                Spacer(Modifier.height(4.dp))
-                ChainCompass(
-                    metas = CVE_METAS,
-                    states = profile.chainStates,
-                    notes = profile.chainNotes,
-                    dedicated = DEDICATED_METAS,
-                    kernelRelease = profile.kernel,
-                    c = c,
-                    onSelect = { onRequestRoot() },
-                )
+                Spacer(Modifier.height(10.dp))
+                CVE_METAS.forEachIndexed { i, meta ->
+                    if (i > 0) Divider(c)
+                    ChainRow(
+                        meta,
+                        profile.chainStates[meta.id] ?: ChainState.Unsupported,
+                        profile.chainNotes[meta.id] ?: "",
+                        c, onJump = null
+                    )
+                }
             }
         }
     }
@@ -1285,7 +1295,7 @@ fun StatusRing(
     }
 }
 
-/** 提权准备明细：解释环上百分比的构成，未授权项可点击前往授权 */
+/** 提权准备明细：解释环上百分比的构成；Shizuku 未授权时可点击前往授权 */
 @Composable
 fun ReadinessDetail(
     items: List<ReadinessItem>,
@@ -1329,8 +1339,12 @@ fun ReadinessDetail(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    if (item.ok) "✓" else "待授权",
-                    color = if (item.ok) c.accent else WARN,
+                    item.statusLabel,
+                    color = when {
+                        item.ok -> c.accent
+                        item.inProgress -> WARN
+                        else -> c.sub
+                    },
                     fontSize = 9.5.sp,
                     fontWeight = if (item.ok) FontWeight.Bold else FontWeight.Normal
                 )

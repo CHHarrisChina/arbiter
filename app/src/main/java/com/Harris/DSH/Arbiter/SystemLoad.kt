@@ -200,28 +200,52 @@ fun readSystemLoad(shellAvailable: Boolean): SystemLoad {
 /**
  * 提权准备项：告诉用户「还差什么才能开始」。
  * 权重合计 1.0，进度环据此计算。
+ *
+ * 注意文案语义：这是提权工具自身的流程，不是「向 root 管理器申请权限」。
+ *  - 未完成：待提权
+ *  - 进行中：正在提权中
+ *  - 完成：okLabel（提权成功 / 管理器已加载 / 已授权）
  */
 data class ReadinessItem(
     val name: String,
     val ok: Boolean,
     val weight: Float,
     val hint: String,
-)
+    /** 完成时的文案 */
+    val okLabel: String,
+    /** 未完成时的文案 */
+    val pendingLabel: String,
+    /** 是否正在提权（流程进行中） */
+    val inProgress: Boolean = false,
+) {
+    /** 当前应展示的状态文案 */
+    val statusLabel: String
+        get() = when {
+            ok -> okLabel
+            inProgress -> "正在提权中"
+            else -> pendingLabel
+        }
+}
 
 /** 根据设备状态生成准备项与总进度。 */
-fun readinessOf(profile: DeviceProfile): Pair<List<ReadinessItem>, Float> {
+fun readinessOf(profile: DeviceProfile, inProgress: Boolean = false): Pair<List<ReadinessItem>, Float> {
     val items = listOf(
         ReadinessItem(
             "Shizuku 通道", profile.shizukuReady, 0.35f,
-            "用于写入临时文件、执行提权链"
+            "用于写入临时文件、执行提权链",
+            okLabel = "已授权", pendingLabel = "待授权",
         ),
         ReadinessItem(
-            "root 授权", profile.hasRoot, 0.45f,
-            "提权成功后由管理器授权"
+            "root 提权", profile.hasRoot, 0.45f,
+            "由提权链获取 uid 0",
+            okLabel = "提权成功", pendingLabel = "待提权",
+            inProgress = inProgress && !profile.hasRoot,
         ),
         ReadinessItem(
             "root 管理器", profile.managerInstalled, 0.20f,
-            "KernelSU / SukiSU 等，负责加载内核模块"
+            "KernelSU / SukiSU 等，负责加载内核模块",
+            okLabel = "管理器已加载", pendingLabel = "待提权",
+            inProgress = inProgress && profile.hasRoot && !profile.managerInstalled,
         ),
     )
     val progress = items.filter { it.ok }.sumOf { it.weight.toDouble() }.toFloat()
