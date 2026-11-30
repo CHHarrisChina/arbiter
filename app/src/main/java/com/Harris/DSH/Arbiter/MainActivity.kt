@@ -24,7 +24,11 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -430,6 +434,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }.start()
+
+        // 高刷新率偏好：现代手机普遍 120Hz。
+        // 用 preferredRefreshRate（兼容性最好）提示系统在动效期间保持高帧率；
+        // Compose 动画本身已跟随屏幕刷新率，这里只是让系统不被省电策略压到 60Hz。
+        runCatching {
+            window.attributes = window.attributes.apply { preferredRefreshRate = 120f }
+        }
 
         // 状态栏/导航栏完全透明，背景铺满，避免系统 scrim 形成分界线
         enableEdgeToEdge(
@@ -847,14 +858,25 @@ fun ArbButton(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    var pressed by remember { mutableStateOf(false) }
-    val alpha by animateFloatAsState(if (pressed) 0.75f else 1f, tween(90))
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    // 按压反馈走渲染层（graphicsLayer）：缩放不触发重组/布局，
+    // spring 刚度高、响应快，120Hz 下每帧都能跟上手指。
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = 0.55f, stiffness = 3000f),
+        label = "arbButtonScale",
+    )
     Box(
         modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(18.dp))
             .background(
                 Brush.horizontalGradient(
-                    listOf(accent.copy(alpha = 0.18f * alpha), ACCENT2.copy(alpha = 0.16f * alpha))
+                    listOf(accent.copy(alpha = 0.18f), ACCENT2.copy(alpha = 0.16f))
                 )
             )
             .border(
@@ -864,7 +886,11 @@ fun ArbButton(
                 ),
                 RoundedCornerShape(18.dp)
             )
-            .clickable { pressed = false; onClick() }
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                onClick = onClick,
+            )
             .padding(horizontal = 18.dp, vertical = 13.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -2095,17 +2121,27 @@ fun ThemeModeRow(c: ArbColors, current: ThemeMode, onChange: (ThemeMode) -> Unit
     ) {
         ThemeMode.entries.forEach { mode ->
             val selected = mode == current
+            val bg by animateColorAsState(
+                targetValue = if (selected) c.accent.copy(alpha = 0.16f) else Color.Transparent,
+                animationSpec = tween(150),
+                label = "themeModeBg",
+            )
+            val fg by animateColorAsState(
+                targetValue = if (selected) c.accent else c.sub,
+                animationSpec = tween(150),
+                label = "themeModeFg",
+            )
             Box(
                 Modifier.weight(1f)
                     .clip(RoundedCornerShape(13.dp))
-                    .background(if (selected) c.accent.copy(alpha = 0.16f) else Color.Transparent)
+                    .background(bg)
                     .clickable { onChange(mode) }
                     .padding(vertical = 11.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     mode.label,
-                    color = if (selected) c.accent else c.sub,
+                    color = fg,
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                 )
@@ -2122,22 +2158,33 @@ fun ThemeStyleRow(c: ArbColors, current: AppThemeStyle, onChange: (AppThemeStyle
     ) {
         AppThemeStyle.entries.forEach { style ->
             val selected = style == current
+            val bg by animateColorAsState(
+                targetValue = if (selected) c.accent.copy(alpha = 0.16f) else Color.Transparent,
+                animationSpec = tween(150),
+                label = "styleBg",
+            )
+            val bd by animateColorAsState(
+                targetValue = if (selected) c.accent.copy(alpha = 0.5f) else c.sub.copy(alpha = 0.18f),
+                animationSpec = tween(150),
+                label = "styleBorder",
+            )
+            val fg by animateColorAsState(
+                targetValue = if (selected) c.accent else c.text,
+                animationSpec = tween(150),
+                label = "styleFg",
+            )
             Column(
                 Modifier.weight(1f)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(if (selected) c.accent.copy(alpha = 0.16f) else Color.Transparent)
-                    .border(
-                        1.dp,
-                        if (selected) c.accent.copy(alpha = 0.5f) else c.sub.copy(alpha = 0.18f),
-                        RoundedCornerShape(14.dp)
-                    )
+                    .background(bg)
+                    .border(1.dp, bd, RoundedCornerShape(14.dp))
                     .clickable { onChange(style) }
                     .padding(vertical = 11.dp, horizontal = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     style.label,
-                    color = if (selected) c.accent else c.text,
+                    color = fg,
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                 )
@@ -2165,17 +2212,28 @@ fun WallpaperCard(
     val ctx = LocalContext.current
     val thumb = remember(item.id) { loadBuiltinWallpaper(ctx, item.thumb) }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        val bd by animateColorAsState(
+            targetValue = if (selected) c.accent else c.sub.copy(alpha = 0.15f),
+            animationSpec = tween(160),
+            label = "wpCardBorder",
+        )
+        // 选中略微放大，非选中略缩，形成层次感；缩放走渲染层
+        val cardScale by animateFloatAsState(
+            targetValue = if (selected) 1f else 0.96f,
+            animationSpec = spring(dampingRatio = 0.7f, stiffness = 2200f),
+            label = "wpCardScale",
+        )
         Box(
             Modifier
                 .width(84.dp)
                 .height(140.dp)
+                .graphicsLayer {
+                    scaleX = cardScale
+                    scaleY = cardScale
+                }
                 .clip(RoundedCornerShape(14.dp))
                 .background(c.cardSolid)
-                .border(
-                    if (selected) 2.dp else 1.dp,
-                    if (selected) c.accent else c.sub.copy(alpha = 0.15f),
-                    RoundedCornerShape(14.dp)
-                )
+                .border(2.dp, bd, RoundedCornerShape(14.dp))
                 .clickable { onClick() }
         ) {
             if (thumb != null) {
@@ -2218,16 +2276,27 @@ fun WallpaperCard(
 /** 「跟随主题」选项（横条） */
 @Composable
 fun FollowThemeRow(c: ArbColors, selected: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(
+        targetValue = if (selected) c.accent.copy(alpha = 0.14f) else Color.Transparent,
+        animationSpec = tween(160),
+        label = "followBg",
+    )
+    val bd by animateColorAsState(
+        targetValue = if (selected) c.accent.copy(alpha = 0.5f) else c.sub.copy(alpha = 0.15f),
+        animationSpec = tween(160),
+        label = "followBorder",
+    )
+    val fg by animateColorAsState(
+        targetValue = if (selected) c.accent else c.text,
+        animationSpec = tween(160),
+        label = "followFg",
+    )
     Row(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) c.accent.copy(alpha = 0.14f) else Color.Transparent)
-            .border(
-                1.dp,
-                if (selected) c.accent.copy(alpha = 0.5f) else c.sub.copy(alpha = 0.15f),
-                RoundedCornerShape(12.dp)
-            )
+            .background(bg)
+            .border(1.dp, bd, RoundedCornerShape(12.dp))
             .clickable { onClick() }
             .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2235,7 +2304,7 @@ fun FollowThemeRow(c: ArbColors, selected: Boolean, onClick: () -> Unit) {
         Column(Modifier.weight(1f)) {
             Text(
                 "跟随主题",
-                color = if (selected) c.accent else c.text,
+                color = fg,
                 fontSize = 12.5.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             )
@@ -2255,12 +2324,23 @@ fun FollowThemeRow(c: ArbColors, selected: Boolean, onClick: () -> Unit) {
 /** 小操作按钮 */
 @Composable
 fun SmallActionButton(label: String, c: ArbColors, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.95f else 1f,
+        animationSpec = spring(dampingRatio = 0.6f, stiffness = 2800f),
+        label = "smallActionScale",
+    )
     Box(
         Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(10.dp))
             .background(c.accent.copy(alpha = 0.12f))
             .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
-            .clickable { onClick() }
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(label, color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
@@ -2404,6 +2484,18 @@ fun WallpaperPickerPage(
 
 @Composable
 fun ToggleRow(name: String, desc: String, checked: Boolean, c: ArbColors, onToggle: () -> Unit) {
+    // 滑块位移与轨道配色都做平滑过渡：
+    // 位移走 graphicsLayer（渲染层，不触发重组），配色用 animateColorAsState。
+    val thumb by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 2200f),
+        label = "toggleThumb",
+    )
+    val track by animateColorAsState(
+        targetValue = if (checked) c.accent.copy(alpha = 0.75f) else c.sub.copy(alpha = 0.28f),
+        animationSpec = tween(170),
+        label = "toggleTrack",
+    )
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable { onToggle() }
             .padding(vertical = 10.dp),
@@ -2418,11 +2510,20 @@ fun ToggleRow(name: String, desc: String, checked: Boolean, c: ArbColors, onTogg
         Box(
             Modifier.width(46.dp).height(26.dp)
                 .clip(RoundedCornerShape(13.dp))
-                .background(if (checked) c.accent.copy(alpha = 0.75f) else c.sub.copy(alpha = 0.28f))
+                .background(track)
                 .padding(3.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+            contentAlignment = Alignment.CenterStart
         ) {
-            Box(Modifier.size(20.dp).clip(RoundedCornerShape(10.dp)).background(Color.White))
+            Box(
+                Modifier
+                    .size(20.dp)
+                    .graphicsLayer {
+                        // 最大行程 = 46 - 20 - 3*2 = 20dp
+                        translationX = thumb * 20.dp.toPx()
+                    }
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.White)
+            )
         }
     }
 }
