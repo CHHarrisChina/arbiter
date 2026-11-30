@@ -40,9 +40,9 @@ enum class ChainStage {
     Done,         // 完成
 }
 
-/** 执行阶段回调（UI 实时日志）。 */
+/** 执行阶段回调（UI 实时日志）。onStage 为 suspend，允许 UI 层在回调里做延迟/流式输出。 */
 fun interface StageListener {
-    fun onStage(stage: ChainStage, message: String)
+    suspend fun onStage(stage: ChainStage, message: String)
 }
 
 /** 链执行器接口。 */

@@ -596,6 +596,9 @@ fun AppRoot(
     var showChainPicker by remember { mutableStateOf(false) }
     // 是否正在执行提权链（驱动首页「正在提权中 / 提权成功 / 管理器已加载」文案）
     var exploiting by remember { mutableStateOf(false) }
+    // 提权执行 UI 状态 + 日志流
+    var exploitState by remember { mutableStateOf(ExploitUiState.Idle) }
+    var exploitLog by remember { mutableStateOf(listOf<String>()) }
     val effectiveProfile = remember(profile, rootGranted) {
         profile.copy(
             hasRoot = rootGranted,
@@ -742,6 +745,8 @@ fun AppRoot(
                         0 -> HomeTab(
                             backdrop, c, effectiveProfile, systemLoad,
                             exploiting = exploiting,
+                            exploitState = exploitState,
+                            exploitLog = exploitLog,
                             onOpenKernel = { showKernelDetail = true },
                             onRequestShizuku = {
                                 // 跳转 Shizuku 授权申请
@@ -752,6 +757,15 @@ fun AppRoot(
                             onRequestRoot = {
                                 // 流水线第一步：弹出提权方式选择器（罗盘），选链后再执行
                                 showChainPicker = true
+                            },
+                            onCancelExploit = {
+                                // 取消提权：回 Idle，清日志
+                                exploitState = ExploitUiState.Idle
+                                exploitLog = emptyList()
+                            },
+                            onBackFromExploit = {
+                                // 提权完成返回：回 Idle，刷新状态
+                                exploitState = ExploitUiState.Idle
                             }
                         )
                         1 -> ExploitTab(
@@ -851,8 +865,85 @@ fun AppRoot(
                             onSelect = { meta ->
                                 showChainPicker = false
                                 scope.launch {
-                                    logs += LogEntry("[提权] 选择 ${meta.id}（${meta.title}），进入执行流水线…", LogKind.Info)
-                                    // TODO: 接 ChainRunner 执行该链
+                                    // 虚拟模拟：构造 dry-run 假数据，跑 ChainRunner，日志流到日志区
+                                    exploitState = ExploitUiState.Running
+                                    exploitLog = emptyList()
+
+                                    val scanner = object : com.Harris.DSH.Arbiter.chainrunner.ManagerScanner {
+                                        override suspend fun scan(): List<com.Harris.DSH.Arbiter.chainrunner.ManagerCandidate> =
+                                            listOf(
+                                                com.Harris.DSH.Arbiter.chainrunner.ManagerCandidate(
+                                                    "me.weishu.kernelsu", "KernelSU", true, true,
+                                                ),
+                                            )
+                                    }
+                                    val resolver = object : com.Harris.DSH.Arbiter.chainrunner.SymbolResolver {
+                                        override suspend fun resolve(name: String): Long? = null
+                                        override suspend fun memberOffset(struct: String, member: String): Int? = null
+                                    }
+                                    val runner = com.Harris.DSH.Arbiter.chainrunner.ChainRunner(
+                                        null, resolver, scanner,
+                                    )
+                                    val listener = com.Harris.DSH.Arbiter.chainrunner.StageListener { _, msg ->
+                                        exploitLog = exploitLog + msg
+                                        kotlinx.coroutines.delay(90)
+                                    }
+
+                                    // 模拟：偏移表空缺 → 预检失败（防死机）演示
+                                    // 实际接入后，这里用 OffsetCatalog.resolve(kernel) 的真实结果
+                                    val kernel = effectiveProfile.kernel
+                                    val table = com.Harris.DSH.Arbiter.chainrunner.OffsetTable(
+                                        kernel,
+                                        mapOf(
+                                            "init_cred" to 0x1000L,
+                                            "commit_creds" to 0x2000L,
+                                            "selinux_state" to 0x3000L,
+                                        ),
+                                    )
+                                    val frag = com.Harris.DSH.Arbiter.chainrunner.FragmentCheck(
+                                        com.Harris.DSH.Arbiter.chainrunner.FragmentVerdict.Clean,
+                                        0, "slab 状态干净（active=0），可提权",
+                                    )
+
+                                    val spec = com.Harris.DSH.Arbiter.chainrunner.ChainSpec(
+                                        format = 1,
+                                        chainId = "98260-prague-kairos",
+                                        cve = meta.id,
+                                        platform = "prague",
+                                        trigger = "timer-uaf",
+                                        deviceClass = com.Harris.DSH.Arbiter.chainrunner.DeviceClass.Generic,
+                                        koLoad = com.Harris.DSH.Arbiter.chainrunner.KoLoadMode.DirectPatch,
+                                        slideSource = com.Harris.DSH.Arbiter.chainrunner.SlideSource.RbEraseControlledWrite,
+                                        symResolution = com.Harris.DSH.Arbiter.chainrunner.SymResolution.Dynamic,
+                                        execEnv = com.Harris.DSH.Arbiter.chainrunner.ExecEnv.AdbShell,
+                                        calibration = com.Harris.DSH.Arbiter.chainrunner.CalibrationSpec(false, null),
+                                        exploit = com.Harris.DSH.Arbiter.chainrunner.ExploitSpec(
+                                            "libexploit.so", "/data/local/tmp/arbiter/exploit",
+                                        ),
+                                        ko = com.Harris.DSH.Arbiter.chainrunner.KoSpec(
+                                            com.Harris.DSH.Arbiter.chainrunner.KoInject.SymbolPatch, "offsets.conf",
+                                        ),
+                                        managers = mapOf(
+                                            "me.weishu.kernelsu" to
+                                                com.Harris.DSH.Arbiter.chainrunner.ManagerSpec("kernelsu.ko", "3.3.1"),
+                                        ),
+                                        env = mapOf("PRAGUE_NO_SHELL" to "1"),
+                                        judge = com.Harris.DSH.Arbiter.chainrunner.JudgeSpec(
+                                            success = listOf("KSU_LOAD_PASS"),
+                                        ),
+                                    )
+
+                                    val result = runner.run(
+                                        spec,
+                                        com.Harris.DSH.Arbiter.chainrunner.RunMode.DryRun,
+                                        kernel, table, frag,
+                                        com.Harris.DSH.Arbiter.chainrunner.KoRoute.StaticKo,
+                                        listener,
+                                    )
+
+                                    exploitLog = exploitLog + "—— 模拟完成：${result.message} ——"
+                                    exploiting = result.success
+                                    exploitState = ExploitUiState.Done
                                 }
                             },
                         )
@@ -1024,9 +1115,13 @@ fun HomeTab(
     profile: DeviceProfile,
     systemLoad: SystemLoad,
     exploiting: Boolean = false,
+    exploitState: ExploitUiState = ExploitUiState.Idle,
+    exploitLog: List<String> = emptyList(),
     onOpenKernel: () -> Unit = {},
     onRequestRoot: () -> Unit = {},
     onRequestShizuku: () -> Unit = {},
+    onCancelExploit: () -> Unit = {},
+    onBackFromExploit: () -> Unit = {},
 ) {
     // 入场动画：整页元素依次淡入上浮，避免「啪」一下全出现
     var entered by remember { mutableStateOf(false) }
@@ -1172,31 +1267,45 @@ fun HomeTab(
 
         Spacer(Modifier.height(16.dp))
 
-        /* ── 提权链 ── */
-        AnimatedVisibility(
-            visible = entered,
-            enter = fadeIn(tween(280, delayMillis = 90)) +
-                slideInVertically(tween(320, delayMillis = 90)) { it / 10 },
-        ) {
-            ArbCard(backdrop, c) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("提权链", color = c.sub, fontSize = 13.sp)
-                    Text(
-                        "$readyCount 可用 · $fixedCount 已修复",
-                        color = if (readyCount > 0) c.accent else c.sub,
-                        fontSize = 10.5.sp
-                    )
+        /* ── 第二个元件：提权链 ↔ 提权日志（提权中/完成时切换） ── */
+        AnimatedContent(
+            targetState = exploitState == ExploitUiState.Idle,
+            transitionSpec = {
+                fadeIn(tween(240)) togetherWith fadeOut(tween(160))
+            },
+            label = "exploitLog",
+        ) { showChains ->
+            if (showChains) {
+                // 正常：提权链
+                ArbCard(backdrop, c) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("提权链", color = c.sub, fontSize = 13.sp)
+                        Text(
+                            "$readyCount 可用 · $fixedCount 已修复",
+                            color = if (readyCount > 0) c.accent else c.sub,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    CVE_METAS.forEachIndexed { i, meta ->
+                        if (i > 0) Divider(c)
+                        ChainRow(
+                            meta,
+                            profile.chainStates[meta.id] ?: ChainState.Unsupported,
+                            profile.chainNotes[meta.id] ?: "",
+                            c, onJump = null
+                        )
+                    }
                 }
-                Spacer(Modifier.height(10.dp))
-                CVE_METAS.forEachIndexed { i, meta ->
-                    if (i > 0) Divider(c)
-                    ChainRow(
-                        meta,
-                        profile.chainStates[meta.id] ?: ChainState.Unsupported,
-                        profile.chainNotes[meta.id] ?: "",
-                        c, onJump = null
-                    )
-                }
+            } else {
+                // 提权中/完成：日志区（卡片风格，非终端黑背景）
+                ExploitLogCard(
+                    logs = exploitLog,
+                    c = c,
+                    state = exploitState,
+                    onCancel = onCancelExploit,
+                    onBack = onBackFromExploit,
+                )
             }
         }
     }
