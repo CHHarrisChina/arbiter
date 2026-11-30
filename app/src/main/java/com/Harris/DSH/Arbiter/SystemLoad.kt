@@ -64,16 +64,51 @@ private fun parseCpuLine(line: String): Pair<Long, Long>? {
 }
 
 /**
+ * 反射调用 `Shizuku.newProcess` 执行命令。
+ *
+ * 该方法标注了 `@RestrictTo`，编译期不可直接引用，但运行期存在。
+ * 相比 UserService：不依赖我们自己的 AIDL 服务绑定，
+ * Shevery / Stellar 这类只保证 binder 兼容的通道也能用。
+ */
+private fun execViaNewProcess(cmd: String): String? {
+    return runCatching {
+        val shizukuClass = Class.forName("rikka.shizuku.Shizuku")
+        val method = shizukuClass.getMethod(
+            "newProcess",
+            Array<String>::class.java,
+            Array<String>::class.java,
+            String::class.java,
+        )
+        val proc = method.invoke(null, arrayOf("sh", "-c", cmd), null, null) ?: return null
+        val pc = proc.javaClass
+        val input = pc.getMethod("getInputStream").invoke(proc) as? java.io.InputStream
+            ?: return null
+        val text = input.bufferedReader().use { it.readText() }
+        runCatching { pc.getMethod("destroy").invoke(proc) }
+        text
+    }.getOrNull()
+}
+
+/** 依次尝试 newProcess → UserService，返回原始输出。 */
+private fun readStatRaw(): String? {
+    val viaNew = execViaNewProcess("cat /proc/stat")
+    if (viaNew != null && viaNew.contains("cpu ")) return viaNew
+
+    val viaSvc = runCatching { ShizukuExecutor.exec("cat /proc/stat", 3000) }.getOrNull()
+    if (viaSvc != null && viaSvc.contains("cpu ")) return viaSvc
+    return null
+}
+
+/**
  * 通过 shell 通道读取 `/proc/stat` 并计算 CPU 使用率。
  *
  * 失败时返回原因（用于界面提示），成功时 reason 为 null。
  */
 private fun readCpuViaShellWithReason(): Pair<Float?, String?> {
-    val raw = runCatching { ShizukuExecutor.exec("cat /proc/stat", 3000) }
-        .getOrElse { return null to "执行异常: ${it.message?.take(24)}" }
+    val raw = readStatRaw() ?: return null to "通道不可用"
 
     val line = raw.lineSequence().firstOrNull { it.startsWith("cpu ") }
-        ?: return null to raw.trim().take(28)   // 把错误文本显示出来
+        ?: return null to raw.trim().take(28)
 
     val parsed = parseCpuLine(line) ?: return null to "解析失败"
     val (total, idle) = parsed
@@ -81,8 +116,8 @@ private fun readCpuViaShellWithReason(): Pair<Float?, String?> {
     if (lastTotal == 0L) {
         // 首次采样：稍后再读一次，用差值算即时占用率
         runCatching { Thread.sleep(150) }
-        val raw2 = runCatching { ShizukuExecutor.exec("cat /proc/stat", 3000) }.getOrNull()
-        val line2 = raw2?.lineSequence()?.firstOrNull { it.startsWith("cpu ") }
+        val raw2 = readStatRaw() ?: return null to "二次采样失败"
+        val line2 = raw2.lineSequence().firstOrNull { it.startsWith("cpu ") }
         val parsed2 = line2?.let { parseCpuLine(it) } ?: return null to "二次采样失败"
         lastTotal = parsed2.first
         lastIdle = parsed2.second
