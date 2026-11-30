@@ -89,11 +89,35 @@ private fun execViaNewProcess(cmd: String): String? {
     }.getOrNull()
 }
 
-/** 依次尝试 newProcess → UserService，返回原始输出。 */
+/**
+ * 通过 Shevery 官方 API 执行命令（execFast）。
+ *
+ * 这是 Shevery 推荐的通道：单次 Parcel 交易、有界输出、超时可控，
+ * 不依赖我们自己的 UserService 绑定（Shevery 存根不支持那个）。
+ */
+private fun execViaShevery(cmd: Array<String>): String? {
+    return runCatching {
+        if (!com.hamondev.shevery.api.SheveryPrivilege.isGranted()) return null
+        if (!com.hamondev.shevery.api.SheveryPrivilege.hasCapability(
+                com.hamondev.shevery.api.SheveryApiConstants.CAP_SHELL_EXEC
+            )
+        ) return null
+        val res = com.hamondev.shevery.api.SheveryPrivilege.execFast(cmd)
+        if (res.timedOut || res.exitCode != 0) return null
+        res.outputText
+    }.getOrNull()
+}
+
+/** 依次尝试 Shevery execFast → 反射 newProcess → UserService，返回原始输出。 */
 private fun readStatRaw(): String? {
+    // 1. Shevery 官方 API（最优先：单次交易、无需绑定 UserService）
+    execViaShevery(arrayOf("cat", "/proc/stat"))?.let { if (it.contains("cpu ")) return it }
+
+    // 2. 反射 Shizuku.newProcess
     val viaNew = execViaNewProcess("cat /proc/stat")
     if (viaNew != null && viaNew.contains("cpu ")) return viaNew
 
+    // 3. UserService（原生 Shizuku 才可用）
     val viaSvc = runCatching { ShizukuExecutor.exec("cat /proc/stat", 3000) }.getOrNull()
     if (viaSvc != null && viaSvc.contains("cpu ")) return viaSvc
     return null

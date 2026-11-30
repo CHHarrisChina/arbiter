@@ -39,5 +39,13 @@
             android:enabled="true"
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <!-- Shevery 原生 API binder 接入点（connectFast / execFast） -->
+        <provider
+            android:name="com.hamondev.shevery.api.SheveryProvider"
+            android:authorities="${applicationId}.shevery"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true" />
     </application>
 </manifest>

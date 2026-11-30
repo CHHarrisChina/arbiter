@@ -71,9 +71,10 @@ dependencies {
     // Stellar（独立 API，自带 PTY，uid 区分 Root/ADB）
     implementation("com.github.roro2239:Stellar-API:1.0.3")
 
-    // Shizuku（ADB shell 权限通道）
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
+    // Shevery 官方 Privilege API（含 Shizuku 兼容层，替代原版 Shizuku 依赖）
+    // 注意：不能同时依赖 dev.rikka.shizuku:provider，两者 namespace 都是 rikka.shizuku.provider
+    implementation("com.hamondev.shevery.api:api:14.6.4")
+    implementation("com.hamondev.shevery.api:provider:14.6.4")
 
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.core:core-ktx:1.13.1")
