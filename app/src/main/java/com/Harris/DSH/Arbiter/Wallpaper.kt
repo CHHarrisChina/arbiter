@@ -33,15 +33,47 @@ sealed interface WallpaperChoice {
     data class Custom(val bitmap: ImageBitmap) : WallpaperChoice
 }
 
+/** 壁纸色系：决定它适合浅色还是深色模式。 */
+enum class WallpaperTone(val label: String) {
+    Light("浅色系"),
+    Dark("深色系"),
+}
+
 /** 内置壁纸清单（壁纸选择器展示用）。 */
-data class BuiltinWallpaper(val id: String, val label: String, val asset: String)
+data class BuiltinWallpaper(
+    val id: String,
+    val label: String,
+    val asset: String,
+    val thumb: String,
+    val tone: WallpaperTone,
+)
 
 val BUILTIN_WALLPAPERS = listOf(
-    BuiltinWallpaper("liquid-light", "浅色纹理", "wallpaper/wallpaper-liquid-light.webp"),
-    BuiltinWallpaper("liquid-b", "青蓝流体", "wallpaper/wallpaper-liquid-B.webp"),
-    BuiltinWallpaper("liquid-a", "深蓝流体", "wallpaper/wallpaper-liquid-A.webp"),
-    BuiltinWallpaper("liquid-c", "深蓝网格", "wallpaper/wallpaper-liquid-C.webp"),
+    BuiltinWallpaper(
+        "liquid-light", "冷白", "wallpaper/wallpaper-liquid-light.webp",
+        "wallpaper/thumbs/liquid-light.webp", WallpaperTone.Light,
+    ),
+    BuiltinWallpaper(
+        "warm-light", "暖白", "wallpaper/wallpaper-warm-light.webp",
+        "wallpaper/thumbs/warm-light.webp", WallpaperTone.Light,
+    ),
+    BuiltinWallpaper(
+        "liquid-b", "青蓝流体", "wallpaper/wallpaper-liquid-B.webp",
+        "wallpaper/thumbs/liquid-b.webp", WallpaperTone.Dark,
+    ),
+    BuiltinWallpaper(
+        "liquid-a", "深蓝流体", "wallpaper/wallpaper-liquid-A.webp",
+        "wallpaper/thumbs/liquid-a.webp", WallpaperTone.Dark,
+    ),
+    BuiltinWallpaper(
+        "liquid-c", "深蓝网格", "wallpaper/wallpaper-liquid-C.webp",
+        "wallpaper/thumbs/liquid-c.webp", WallpaperTone.Dark,
+    ),
 )
+
+/** 按色系筛选壁纸。 */
+fun wallpapersByTone(tone: WallpaperTone): List<BuiltinWallpaper> =
+    BUILTIN_WALLPAPERS.filter { it.tone == tone }
 
 /** 按 id 查内置壁纸。 */
 fun builtinWallpaperById(id: String): BuiltinWallpaper? =

@@ -2017,29 +2017,67 @@ fun SettingsTab(
 
         /* 背景壁纸（独立于主题） */
         ArbCard(backdrop, c) {
-            Text("背景壁纸", color = c.sub, fontSize = 13.sp)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("背景壁纸", color = c.sub, fontSize = 13.sp)
+                Text(
+                    if (c.isDark) "当前 · 深色" else "当前 · 浅色",
+                    color = c.sub.copy(alpha = 0.6f), fontSize = 10.sp
+                )
+            }
             Spacer(Modifier.height(4.dp))
             Text(
-                "背景与主题相互独立，可自由更换",
+                "背景与主题独立，按色系挑选更协调",
                 color = c.sub.copy(alpha = 0.8f), fontSize = 10.5.sp
             )
-            Spacer(Modifier.height(12.dp))
-            // 内置壁纸横排
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                WallpaperThumb("跟随主题", c, wallpaperChoice is WallpaperChoice.ThemeDefault) {
-                    onWallpaperChoice(WallpaperChoice.ThemeDefault)
-                }
-                BUILTIN_WALLPAPERS.forEach { bw ->
-                    WallpaperThumb(
-                        bw.label, c,
-                        wallpaperChoice is WallpaperChoice.Builtin &&
-                            (wallpaperChoice as WallpaperChoice.Builtin).id == bw.id
-                    ) {
+            Spacer(Modifier.height(14.dp))
+
+            FollowThemeRow(c, wallpaperChoice is WallpaperChoice.ThemeDefault) {
+                onWallpaperChoice(WallpaperChoice.ThemeDefault)
+            }
+
+            val selectedId = (wallpaperChoice as? WallpaperChoice.Builtin)?.id
+
+            Spacer(Modifier.height(18.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("浅色系", color = c.sub.copy(alpha = 0.75f), fontSize = 10.5.sp)
+                Text("推荐浅色模式", color = c.sub.copy(alpha = 0.45f), fontSize = 9.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                wallpapersByTone(WallpaperTone.Light).forEach { bw ->
+                    WallpaperCard(bw, c, selectedId == bw.id) {
                         onWallpaperChoice(WallpaperChoice.Builtin(bw.id))
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+
+            Spacer(Modifier.height(18.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("深色系", color = c.sub.copy(alpha = 0.75f), fontSize = 10.5.sp)
+                Text("推荐深色模式", color = c.sub.copy(alpha = 0.45f), fontSize = 9.sp)
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                wallpapersByTone(WallpaperTone.Dark).forEach { bw ->
+                    WallpaperCard(bw, c, selectedId == bw.id) {
+                        onWallpaperChoice(WallpaperChoice.Builtin(bw.id))
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallActionButton("从相册选择", c) {
                     pickWallpaper.launch(
@@ -2054,7 +2092,7 @@ fun SettingsTab(
                 }
             }
             wallpaperMsg?.let { msg ->
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(msg, color = c.accent, fontSize = 10.5.sp)
             }
         }
@@ -2174,27 +2212,101 @@ fun ThemeStyleRow(c: ArbColors, current: AppThemeStyle, onChange: (AppThemeStyle
     }
 }
 
-/** 壁纸缩略选项（文字标签 + 选中边框） */
+/** 壁纸卡片（缩略图预览 + 选中角标） */
 @Composable
-fun WallpaperThumb(label: String, c: ArbColors, selected: Boolean, onClick: () -> Unit) {
-    Box(
-        Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) c.accent.copy(alpha = 0.16f) else Color.Transparent)
-            .border(
-                1.dp,
-                if (selected) c.accent.copy(alpha = 0.5f) else c.sub.copy(alpha = 0.18f),
-                RoundedCornerShape(12.dp)
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 10.dp, vertical = 8.dp)
-    ) {
+fun WallpaperCard(
+    item: BuiltinWallpaper,
+    c: ArbColors,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val thumb = remember(item.id) { loadBuiltinWallpaper(ctx, item.thumb) }
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier
+                .width(84.dp)
+                .height(140.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(c.cardSolid)
+                .border(
+                    if (selected) 2.dp else 1.dp,
+                    if (selected) c.accent else c.sub.copy(alpha = 0.15f),
+                    RoundedCornerShape(14.dp)
+                )
+                .clickable { onClick() }
+        ) {
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = item.label,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            if (selected) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .size(18.dp)
+                        .clip(androidx.compose.foundation.shape.CircleShape)
+                        .background(c.accent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "✓",
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
         Text(
-            label,
+            item.label,
             color = if (selected) c.accent else c.sub,
             fontSize = 10.5.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
         )
+    }
+}
+
+/** 「跟随主题」选项（横条） */
+@Composable
+fun FollowThemeRow(c: ArbColors, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) c.accent.copy(alpha = 0.14f) else Color.Transparent)
+            .border(
+                1.dp,
+                if (selected) c.accent.copy(alpha = 0.5f) else c.sub.copy(alpha = 0.15f),
+                RoundedCornerShape(12.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "跟随主题",
+                color = if (selected) c.accent else c.text,
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "随主题与深浅色自动切换",
+                color = c.sub.copy(alpha = 0.8f),
+                fontSize = 9.5.sp
+            )
+        }
+        if (selected) {
+            Text("✓", color = c.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
