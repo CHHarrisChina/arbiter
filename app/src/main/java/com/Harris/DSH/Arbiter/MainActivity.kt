@@ -59,6 +59,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -591,6 +592,8 @@ fun AppRoot(
     }
     var autoRootOnBoot by remember { mutableStateOf(false) }
     var terminalMode by remember { mutableStateOf(TerminalMode.AppShell) }
+    // 提权方式选择器（流水线第一步：点「开始提权」→ 弹罗盘选链）
+    var showChainPicker by remember { mutableStateOf(false) }
     val effectiveProfile = remember(profile, rootGranted) {
         profile.copy(
             hasRoot = rootGranted,
@@ -606,9 +609,10 @@ fun AppRoot(
         }
     }
 
-    // 侧滑/返回键：先退出内核详情 -> 再回首页 -> 都没有才退出 App
-    BackHandler(enabled = showKernelDetail || showSpecialPerm || showWallpaperPicker || tab != 0) {
+    // 侧滑/返回键：先退出选择器/详情 -> 再回首页 -> 都没有才退出 App
+    BackHandler(enabled = showKernelDetail || showSpecialPerm || showWallpaperPicker || showChainPicker || tab != 0) {
         when {
+            showChainPicker -> showChainPicker = false
             showKernelDetail -> showKernelDetail = false
             showSpecialPerm -> showSpecialPerm = false
             showWallpaperPicker -> showWallpaperPicker = false
@@ -743,16 +747,8 @@ fun AppRoot(
                                 }
                             },
                             onRequestRoot = {
-                                scope.launch {
-                                    logs += LogEntry("[root] 请求 su 授权，等待管理器确认…", LogKind.Info)
-                                    val r = withContext(Dispatchers.IO) { SuBridge.requestRoot() }
-                                    if (r.granted) {
-                                        rootGranted = true
-                                        logs += LogEntry("[root] 已获得 root · uid=${r.uid}", LogKind.Ok)
-                                    } else {
-                                        logs += LogEntry("[root] 未获得 root：${r.error}", LogKind.Err)
-                                    }
-                                }
+                                // 流水线第一步：弹出提权方式选择器（罗盘），选链后再执行
+                                showChainPicker = true
                             }
                         )
                         1 -> ExploitTab(
@@ -783,7 +779,7 @@ fun AppRoot(
         /* 玻璃底栏：只在一级界面（首页/提权/终端/设置）显示，
            任何次级页面（内核详情、特殊权限、背景壁纸等）都隐藏 */
         AnimatedVisibility(
-            visible = !showKernelDetail && !showSpecialPerm && !showWallpaperPicker,
+            visible = !showKernelDetail && !showSpecialPerm && !showWallpaperPicker && !showChainPicker,
             enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 },
             exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 3 },
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -792,6 +788,67 @@ fun AppRoot(
                 tab = tab, backdrop = backdrop, isDark = isDark,
                 onClick = { showKernelDetail = false; tab = it }
             )
+        }
+
+        /* 提权方式选择器（流水线第一步：点「开始提权」→ 罗盘选链） */
+        if (showChainPicker) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .zIndex(10f)
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .clickable { showChainPicker = false },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(c.cardSolid)
+                        .border(1.dp, c.accent.copy(alpha = 0.25f), RoundedCornerShape(26.dp))
+                        .clickable(enabled = true, onClick = {})
+                        .padding(horizontal = 14.dp, vertical = 16.dp)
+                ) {
+                    Column {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Text("选择提权方式", color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(2.dp))
+                                Text("可用链已按优先级排列 · 点击发光节点", color = c.sub, fontSize = 10.5.sp)
+                            }
+                            Box(
+                                Modifier.size(30.dp).clip(CircleShape)
+                                    .background(c.sub.copy(alpha = 0.12f))
+                                    .clickable { showChainPicker = false },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("✕", color = c.sub, fontSize = 14.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        ChainCompass(
+                            metas = CVE_METAS,
+                            states = effectiveProfile.chainStates,
+                            notes = effectiveProfile.chainNotes,
+                            dedicated = DEDICATED_METAS,
+                            kernelRelease = effectiveProfile.kernel,
+                            c = c,
+                            onSelect = { meta ->
+                                showChainPicker = false
+                                scope.launch {
+                                    logs += LogEntry("[提权] 选择 ${meta.id}（${meta.title}），进入执行流水线…", LogKind.Info)
+                                    // TODO: 接 ChainRunner 执行该链
+                                }
+                            },
+                        )
+                    }
+                }
+            }
         }
         }
     }
@@ -1105,7 +1162,7 @@ fun HomeTab(
 
         Spacer(Modifier.height(16.dp))
 
-        /* ── 提权链 ── */
+        /* ── 提权罗盘 ── */
         AnimatedVisibility(
             visible = entered,
             enter = fadeIn(tween(280, delayMillis = 90)) +
@@ -1113,23 +1170,23 @@ fun HomeTab(
         ) {
             ArbCard(backdrop, c) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("提权链", color = c.sub, fontSize = 13.sp)
+                    Text("提权方式", color = c.sub, fontSize = 13.sp)
                     Text(
                         "$readyCount 可用 · $fixedCount 已修复",
                         color = if (readyCount > 0) c.accent else c.sub,
                         fontSize = 10.5.sp
                     )
                 }
-                Spacer(Modifier.height(10.dp))
-                CVE_METAS.forEachIndexed { i, meta ->
-                    if (i > 0) Divider(c)
-                    ChainRow(
-                        meta,
-                        profile.chainStates[meta.id] ?: ChainState.Unsupported,
-                        profile.chainNotes[meta.id] ?: "",
-                        c, onJump = null
-                    )
-                }
+                Spacer(Modifier.height(4.dp))
+                ChainCompass(
+                    metas = CVE_METAS,
+                    states = profile.chainStates,
+                    notes = profile.chainNotes,
+                    dedicated = DEDICATED_METAS,
+                    kernelRelease = profile.kernel,
+                    c = c,
+                    onSelect = { onRequestRoot() },
+                )
             }
         }
     }
