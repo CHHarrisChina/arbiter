@@ -92,6 +92,35 @@ val SUPPORTED_KERNELS = listOf(
 /**
  * 设备画像 —— 全部为动态值，由 [DeviceProbe.probe] 检测后填充。
  */
+/**
+ * 内核 root 模式：决定首页状态文案，让用户一眼看出自己是临时还是永久。
+ *
+ * 判断依据（无需 root 权限）：
+ *  - 内核版本串内置 KSU 标识 → GKI 内核永久
+ *  - 管理器是 APatch → APatch 内核补丁
+ *  - 其余已授权情况 → LKM 注入（内核模块方式，重启后可能失效）
+ */
+enum class RootMode(val label: String, val detail: String) {
+    None("待提权", "内核正常 · 尚未获取 root"),
+    Temp("临时越权", "内核正常 · 临时 root（重启失效）"),
+    Lkm("LKM 注入", "内核正常 · LKM 注入（模块方式）"),
+    Gki("GKI 永久", "内核正常 · GKI 内核（永久）"),
+    Apatch("APatch", "内核正常 · APatch 补丁（永久）"),
+}
+
+/** 根据内核版本与管理器判定当前 root 模式。 */
+fun detectRootMode(hasRoot: Boolean, kernel: String, manager: String?): RootMode {
+    if (!hasRoot) return RootMode.None
+    val k = kernel.lowercase()
+    if (k.contains("-ksu") || k.contains("kernelsu") || k.contains("sukisu")) {
+        return RootMode.Gki
+    }
+    if (manager != null && manager.contains("apatch", ignoreCase = true)) {
+        return RootMode.Apatch
+    }
+    return RootMode.Lkm
+}
+
 data class DeviceProfile(
     val model: String,
     val kernel: String,
@@ -108,6 +137,8 @@ data class DeviceProfile(
     val hasRoot: Boolean = false,
     /** root 授权来自哪个管理器（如 KernelSU / SukiSU Ultra） */
     val rootManager: String? = null,
+    /** 内核 root 模式（临时 / LKM / GKI / APatch） */
+    val rootMode: RootMode = RootMode.None,
     /** 漏洞链动态状态：CVE id -> ChainState */
     val chainStates: Map<String, ChainState>,
     /** 漏洞链动态备注：CVE id -> 说明文字 */

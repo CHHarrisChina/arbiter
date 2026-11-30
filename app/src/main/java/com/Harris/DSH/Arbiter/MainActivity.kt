@@ -65,6 +65,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +87,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.zIndex
@@ -578,7 +580,11 @@ fun AppRoot(
     var autoRootOnBoot by remember { mutableStateOf(false) }
     var terminalMode by remember { mutableStateOf(TerminalMode.AppShell) }
     val effectiveProfile = remember(profile, rootGranted) {
-        profile.copy(hasRoot = rootGranted, rootManager = profile.managerName)
+        profile.copy(
+            hasRoot = rootGranted,
+            rootManager = profile.managerName,
+            rootMode = detectRootMode(rootGranted, profile.kernel, profile.managerName),
+        )
     }
     LaunchedEffect(Unit) {
         show = true
@@ -756,9 +762,10 @@ fun AppRoot(
             }
         }
 
-        /* 玻璃底栏：进入详情页/特殊权限页时隐藏，避免遮挡 */
+        /* 玻璃底栏：只在一级界面（首页/提权/终端/设置）显示，
+           任何次级页面（内核详情、特殊权限、背景壁纸等）都隐藏 */
         AnimatedVisibility(
-            visible = !showKernelDetail && !showSpecialPerm,
+            visible = !showKernelDetail && !showSpecialPerm && !showWallpaperPicker,
             enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 3 },
             exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 3 },
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -933,105 +940,264 @@ fun HomeTab(
     onOpenKernel: () -> Unit = {},
     onRequestRoot: () -> Unit = {},
 ) {
+    // 入场动画：整页元素依次淡入上浮，避免「啪」一下全出现
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(40)
+        entered = true
+    }
+    val readyCount = profile.chainStates.values.count { it == ChainState.Ready }
+    val notPorted = profile.chainStates.values.count { it == ChainState.NotPorted }
+    val fixedCount = profile.chainStates.values.count { it == ChainState.Fixed }
+
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
     ) {
-        ArbCard(backdrop, c) {
-            // 软件名大标题
-            Text(
-                "Arbiter",
-                fontSize = 34.sp,
-                fontWeight = FontWeight.Bold,
-                color = c.text,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text("设备 · ${profile.model}", color = c.sub, fontSize = 12.5.sp)
-            Spacer(Modifier.height(12.dp))
-            // 状态大标题
-            Text(
-                if (profile.hasRoot) "已获取 root 权限" else "内核正常 · 待提权",
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold,
-                color = if (profile.hasRoot) c.accent else c.text,
-            )
-            Spacer(Modifier.height(3.dp))
-            Text("${profile.kernel} · ${profile.arch} · Android ${profile.androidVersion}",
-                color = c.sub, fontSize = 12.5.sp, fontFamily = KernelFont)
-            Spacer(Modifier.height(16.dp))
-            InfoRow("Shizuku", if (profile.shizukuReady) "已授权" else "未授权",
-                if (profile.shizukuReady) c.accent else WARN, c.text)
-            InfoRow("提权载体", "A · Shizuku", c.sub, c.text)
-            InfoRow("root 授权", if (profile.hasRoot) (profile.rootManager ?: "已授权") else "未授权",
-                if (profile.hasRoot) c.accent else c.sub, c.text)
-            Spacer(Modifier.height(18.dp))
-            if (profile.hasRoot) {
-                // 已获得 root：按钮灰化，不再开放提权
-                Box(
-                    Modifier.fillMaxWidth().height(52.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(if (c.isDark) Color(0x14FFFFFF) else Color(0x0F1E3A5F))
-                        .border(
-                            1.dp,
-                            c.sub.copy(alpha = 0.28f),
-                            RoundedCornerShape(18.dp)
-                        ),
-                    contentAlignment = Alignment.Center
+        /* ── Hero：设备与 root 状态 ── */
+        AnimatedVisibility(
+            visible = entered,
+            enter = fadeIn(tween(280)) + slideInVertically(tween(320)) { it / 10 },
+        ) {
+            ArbCard(backdrop, c) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
                 ) {
-                    Text(
-                        "已获取 root 权限",
-                        color = c.sub.copy(alpha = 0.75f),
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold
+                    Column {
+                        Text(
+                            "Arbiter",
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = c.text,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text("设备 · ${profile.model}", color = c.sub, fontSize = 12.sp)
+                    }
+                    RootModeBadge(profile.rootMode, c)
+                }
+                Spacer(Modifier.height(16.dp))
+
+                Text(
+                    profile.rootMode.label,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (profile.hasRoot) c.accent else c.text,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    profile.rootMode.detail,
+                    color = c.sub,
+                    fontSize = 11.5.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "${profile.kernel} · ${profile.arch} · Android ${profile.androidVersion}",
+                    color = c.sub.copy(alpha = 0.75f),
+                    fontSize = 10.5.sp,
+                    fontFamily = KernelFont,
+                    lineHeight = 15.sp,
+                )
+
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HeroTile(
+                        "Shizuku",
+                        if (profile.shizukuReady) "已授权" else "未授权",
+                        profile.shizukuReady, c, Modifier.weight(1f)
+                    )
+                    HeroTile(
+                        "root 授权",
+                        if (profile.hasRoot) (profile.rootManager ?: "已授权") else "未授权",
+                        profile.hasRoot, c, Modifier.weight(1f)
                     )
                 }
-            } else {
-                ArbButton("开始提权", c.accent, Modifier.fillMaxWidth().height(52.dp)) {
-                    onRequestRoot()
+
+                Spacer(Modifier.height(16.dp))
+                if (profile.hasRoot) {
+                    Box(
+                        Modifier.fillMaxWidth().height(50.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(c.accent.copy(alpha = 0.12f))
+                            .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(16.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "已获取 root · ${profile.rootMode.label}",
+                            color = c.accent,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else {
+                    ArbButton("开始提权", c.accent, Modifier.fillMaxWidth().height(50.dp)) {
+                        onRequestRoot()
+                    }
                 }
             }
         }
+
         Spacer(Modifier.height(16.dp))
 
-        /* 环境检测 */
-        ArbCard(backdrop, c) {
-            Text("环境检测", color = c.sub, fontSize = 13.sp)
-            Spacer(Modifier.height(10.dp))
-            val readyCount = profile.chainStates.values.count { it == ChainState.Ready }
-            val notPorted = profile.chainStates.values.count { it == ChainState.NotPorted }
-            val fixedCount = profile.chainStates.values.count { it == ChainState.Fixed }
-            KernelClickRow(profile, c, onOpenKernel)
-            CheckRow("安全补丁", profile.securityPatch.ifBlank { "未知" }, true, c)
-            CheckRow("架构", profile.arch, true, c)
-            CheckRow("Shizuku 通道", if (profile.shizukuReady) "已就绪" else "未授权",
-                profile.shizukuReady, c)
-            CheckRow(
-                "漏洞链",
-                "$readyCount 可用 · $notPorted 待适配 · $fixedCount 已修复",
-                readyCount > 0, c
+        /* ── 环境检测：两列指标网格 ── */
+        AnimatedVisibility(
+            visible = entered,
+            enter = fadeIn(tween(280, delayMillis = 80)) +
+                slideInVertically(tween(320, delayMillis = 80)) { it / 10 },
+        ) {
+            ArbCard(backdrop, c) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("环境检测", color = c.sub, fontSize = 13.sp)
+                    Text(
+                        if (profile.shizukuReady) "通道就绪" else "通道未授权",
+                        color = if (profile.shizukuReady) c.accent else WARN,
+                        fontSize = 10.sp
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MetricTile("安全补丁", profile.securityPatch.ifBlank { "未知" }, true, c, Modifier.weight(1f))
+                    MetricTile("架构", profile.arch, true, c, Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MetricTile(
+                        "漏洞链",
+                        "$readyCount 可用 · $notPorted 待适配",
+                        readyCount > 0, c, Modifier.weight(1f)
+                    )
+                    MetricTile(
+                        "管理器",
+                        profile.managerName ?: "未安装",
+                        profile.managerInstalled, c, Modifier.weight(1f)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                KernelClickRow(profile, c, onOpenKernel)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        /* ── 提权链 ── */
+        AnimatedVisibility(
+            visible = entered,
+            enter = fadeIn(tween(280, delayMillis = 160)) +
+                slideInVertically(tween(320, delayMillis = 160)) { it / 10 },
+        ) {
+            ArbCard(backdrop, c) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("提权链", color = c.sub, fontSize = 13.sp)
+                    Text("${CVE_METAS.size} 条", color = c.accent, fontSize = 11.5.sp)
+                }
+                Spacer(Modifier.height(10.dp))
+                CVE_METAS.forEachIndexed { i, meta ->
+                    if (i > 0) Divider(c)
+                    ChainRow(
+                        meta,
+                        profile.chainStates[meta.id] ?: ChainState.Unsupported,
+                        profile.chainNotes[meta.id] ?: "",
+                        c, onJump = null
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Hero 区两列信息格 */
+@Composable
+fun HeroTile(
+    title: String,
+    value: String,
+    ok: Boolean,
+    c: ArbColors,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (c.isDark) Color(0x14FFFFFF) else Color(0x0D1E3A5F))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Text(title, color = c.sub, fontSize = 9.5.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            value,
+            color = if (ok) c.accent else c.sub,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+    }
+}
+
+/** 环境检测指标格 */
+@Composable
+fun MetricTile(
+    title: String,
+    value: String,
+    ok: Boolean,
+    c: ArbColors,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (c.isDark) Color(0x10FFFFFF) else Color(0x0A1E3A5F))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
+                    .background(if (ok) c.accent else WARN)
             )
-            CheckRow("管理器", profile.managerName ?: "未安装", profile.managerInstalled, c)
+            Spacer(Modifier.width(6.dp))
+            Text(title, color = c.sub, fontSize = 9.5.sp)
         }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            value,
+            color = if (ok) c.text else WARN,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            lineHeight = 15.sp,
+        )
+    }
+}
 
-        Spacer(Modifier.height(16.dp))
-
-        /* 提权链概览 */
-        ArbCard(backdrop, c) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("提权链概览", color = c.sub, fontSize = 13.sp)
-                Text("${CVE_METAS.size} 条", color = c.accent, fontSize = 11.5.sp)
-            }
-            Spacer(Modifier.height(10.dp))
-            CVE_METAS.forEachIndexed { i, meta ->
-                if (i > 0) Divider(c)
-                ChainRow(
-                    meta,
-                    profile.chainStates[meta.id] ?: ChainState.Unsupported,
-                    profile.chainNotes[meta.id] ?: "",
-                    c, onJump = null
-                )
-            }
-        }
+/** root 模式徽章 */
+@Composable
+fun RootModeBadge(mode: RootMode, c: ArbColors) {
+    val color = when (mode) {
+        RootMode.None -> c.sub
+        RootMode.Temp -> WARN
+        RootMode.Lkm -> c.accent
+        RootMode.Gki -> c.accent
+        RootMode.Apatch -> c.accent
+    }
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(color.copy(alpha = 0.13f))
+            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 10.dp, vertical = 5.dp)
+    ) {
+        Text(
+            when (mode) {
+                RootMode.None -> "未提权"
+                RootMode.Temp -> "临时"
+                RootMode.Lkm -> "LKM"
+                RootMode.Gki -> "GKI 永久"
+                RootMode.Apatch -> "APatch"
+            },
+            color = color, fontSize = 10.sp, fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -2210,7 +2376,12 @@ fun WallpaperCard(
     onClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    val thumb = remember(item.id) { loadBuiltinWallpaper(ctx, item.thumb) }
+    // 缩略图异步解码：进入页面时先出占位色块，避免 5 张图同步解码阻塞进入动画
+    val thumb by produceState<ImageBitmap?>(initialValue = null, item.id) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { loadBuiltinWallpaper(ctx, item.thumb) }.getOrNull()
+        }
+    }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         val bd by animateColorAsState(
             targetValue = if (selected) c.accent else c.sub.copy(alpha = 0.15f),
@@ -2236,9 +2407,10 @@ fun WallpaperCard(
                 .border(2.dp, bd, RoundedCornerShape(14.dp))
                 .clickable { onClick() }
         ) {
-            if (thumb != null) {
+            val bmp = thumb
+            if (bmp != null) {
                 Image(
-                    bitmap = thumb,
+                    bitmap = bmp,
                     contentDescription = item.label,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -2739,6 +2911,7 @@ fun GlassBottomBar(
     modifier: Modifier = Modifier,
     onClick: (Int) -> Unit
 ) {
+    val view = androidx.compose.ui.platform.LocalView.current
     Box(modifier.fillMaxWidth().navigationBarsPadding()) {
         GlassNavigationBar(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -2749,7 +2922,15 @@ fun GlassBottomBar(
                 GlassNavigationItem(icon = MiuixIcons.Glass.SettingsOutline, label = "设置"),
             ),
             selectedIndex = tab,
-            onSelect = onClick,
+            onSelect = { index ->
+                // 触觉反馈：切换目的地时轻震一下，弥补封闭组件没有按压态的问题
+                if (index != tab) {
+                    runCatching {
+                        view.performHapticFeedback(android.view.HapticFeedbackConstants.CONTEXT_CLICK)
+                    }
+                }
+                onClick(index)
+            },
             backdrop = backdrop,
             // 底栏比内容卡片更亮、更有存在感，否则和背景糊在一起看不清。
             // 液态玻璃主题下用 BarGlass（低模糊，保留壁纸纹理），与卡片质感统一。
