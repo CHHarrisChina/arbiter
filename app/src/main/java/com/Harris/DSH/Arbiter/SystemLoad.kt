@@ -9,21 +9,23 @@ import java.io.File
  * 系统负载高时调度抖动变大，命中率会明显下降。
  * 所以在开始提权前，应该让用户看到当前负载，并建议降到一个安全阈值以下。
  *
- * CPU 数据来源：`/proc/stat` 的 cpu 行两次采样差值。
+ * 数据来源：
+ *  - CPU：`/proc/stat`（**普通 app 被 SELinux 禁止读取**，需要 Shizuku/root 通道）
+ *  - 内存：`/proc/meminfo`（普通 app 可读）
+ *
  * 注意不要用 `/proc/loadavg`——那是运行队列长度（可远超核心数），
  * 不是 CPU 使用率，除以核心数会得到荒谬的数值。
- *
- * 内存来源：`/proc/meminfo`（MemTotal / MemAvailable）。
- * 两者普通应用均可读取，无需 root。
  */
 data class SystemLoad(
-    /** CPU 使用率 0..1（来自 /proc/stat 差值） */
-    val cpu: Float,
+    /** CPU 使用率 0..1；null 表示无权限读取 */
+    val cpu: Float?,
     /** 内存使用率 0..1 */
     val mem: Float,
-    /** 综合负载 0..1（CPU 0.6 + 内存 0.4） */
+    /** 综合负载 0..1（有 CPU 时 = CPU×0.6+内存×0.4，否则退化为内存） */
     val overall: Float,
 ) {
+    val cpuAvailable: Boolean get() = cpu != null
+
     val level: LoadLevel
         get() = when {
             overall < 0.45f -> LoadLevel.Low
@@ -38,9 +40,9 @@ data class SystemLoad(
 }
 
 enum class LoadLevel(val label: String) {
-    Low("空闲"),
-    Medium("中等"),
-    High("偏高"),
+    Low("低"),
+    Medium("中"),
+    High("高"),
 }
 
 /** 上一次 /proc/stat 采样（用于算 CPU 增量）。 */
@@ -48,25 +50,23 @@ private var lastTotal = 0L
 private var lastIdle = 0L
 
 /**
- * 从 /proc/stat 第一行计算 CPU 使用率。
- *
- * 格式：`cpu  user nice system idle iowait irq softirq steal guest guest_nice`
- * 我们只需要 total 和 idle，两次差值相除得到这段时间的占用率。
+ * 通过 shell（Shizuku/root）读取 `/proc/stat` 并计算 CPU 使用率。
+ * 无权限时返回 null。
  */
-private fun readCpuPercent(): Float {
+private fun readCpuViaShell(): Float? {
     val line = runCatching {
-        File("/proc/stat").useLines { lines ->
-            lines.firstOrNull { it.startsWith("cpu ") }
-        }
-    }.getOrNull() ?: return 0f
+        ShizukuExecutor.exec("cat /proc/stat", 3000)
+            .lineSequence()
+            .firstOrNull { it.startsWith("cpu ") }
+    }.getOrNull() ?: return null
 
     val parts = line.trim().split(Regex("\\s+")).drop(1)
-    if (parts.size < 4) return 0f
+    if (parts.size < 4) return null
     val nums = parts.mapNotNull { it.toLongOrNull() }
-    if (nums.size < 4) return 0f
+    if (nums.size < 4) return null
 
     // user nice system idle iowait irq softirq steal
-    val idle = nums[3] + (nums.getOrNull(4) ?: 0L)   // idle + iowait
+    val idle = nums[3] + (nums.getOrNull(4) ?: 0L)
     val total = nums.take(8).sum()
 
     val prevTotal = lastTotal
@@ -74,14 +74,14 @@ private fun readCpuPercent(): Float {
     lastTotal = total
     lastIdle = idle
 
-    if (prevTotal == 0L) return 0f                    // 首次采样没有对比基准
+    if (prevTotal == 0L) return null                 // 首次采样无基准
     val dTotal = total - prevTotal
     val dIdle = idle - prevIdle
-    if (dTotal <= 0L) return 0f
+    if (dTotal <= 0L) return null
     return ((dTotal - dIdle).toFloat() / dTotal).coerceIn(0f, 1f)
 }
 
-/** 从 /proc/meminfo 计算内存使用率。 */
+/** 从 /proc/meminfo 计算内存使用率（普通 app 可读）。 */
 private fun readMemPercent(): Float {
     return runCatching {
         val lines = File("/proc/meminfo").readLines()
@@ -96,11 +96,20 @@ private fun readMemPercent(): Float {
     }.getOrDefault(0f)
 }
 
-/** 读取当前系统负载（每次调用会推进 CPU 采样窗口）。 */
-fun readSystemLoad(): SystemLoad {
-    val cpu = readCpuPercent()
+/**
+ * 读取当前系统负载。
+ *
+ * @param shellAvailable Shizuku/root 通道是否可用；不可用时 CPU 为 null，
+ *                       综合负载退化为只看内存。
+ */
+fun readSystemLoad(shellAvailable: Boolean): SystemLoad {
+    val cpu = if (shellAvailable) readCpuViaShell() else null
     val mem = readMemPercent()
-    val overall = (cpu * 0.6f + mem * 0.4f).coerceIn(0f, 1f)
+    val overall = if (cpu != null) {
+        (cpu * 0.6f + mem * 0.4f).coerceIn(0f, 1f)
+    } else {
+        mem
+    }
     return SystemLoad(cpu = cpu, mem = mem, overall = overall)
 }
 

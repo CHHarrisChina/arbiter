@@ -578,12 +578,13 @@ fun AppRoot(
     }
     // root 授权状态（用户主动请求后才有值）
     var rootGranted by remember { mutableStateOf(false) }
-    // 系统负载：每 2 秒刷新一次（提权前参考，时序竞争类漏洞对负载敏感）
-    var systemLoad by remember { mutableStateOf(readSystemLoad()) }
+    // 系统负载：CPU 需要 Shizuku/root 通道（app 被 SELinux 禁止读 /proc/stat）
+    var systemLoad by remember { mutableStateOf(readSystemLoad(shellAvailable = false)) }
     LaunchedEffect(Unit) {
         while (true) {
-            kotlinx.coroutines.delay(2000)
-            systemLoad = withContext(Dispatchers.IO) { readSystemLoad() }
+            val shell = runCatching { ShizukuExecutor.hasPermission() }.getOrDefault(false)
+            systemLoad = withContext(Dispatchers.IO) { readSystemLoad(shell) }
+            kotlinx.coroutines.delay(3000)
         }
     }
     var autoRootOnBoot by remember { mutableStateOf(false) }
@@ -1309,8 +1310,9 @@ fun LoadBar(load: SystemLoad, c: ArbColors) {
                 Text("系统负载", color = c.sub, fontSize = 9.5.sp)
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    "CPU ${(load.cpu * 100).toInt()}% · 内存 ${(load.mem * 100).toInt()}%",
-                    color = c.sub.copy(alpha = 0.6f), fontSize = 8.5.sp
+                    "${load.cpu?.let { "CPU ${(it * 100).toInt()}%" } ?: "CPU 需授权"} · 内存 ${(load.mem * 100).toInt()}%",
+                    color = if (load.cpuAvailable) c.sub.copy(alpha = 0.6f) else WARN.copy(alpha = 0.75f),
+                    fontSize = 8.5.sp
                 )
             }
             Text(
@@ -1337,6 +1339,13 @@ fun LoadBar(load: SystemLoad, c: ArbColors) {
             color = if (load.readyForExploit) c.sub else WARN,
             fontSize = 9.5.sp,
             lineHeight = 13.sp,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (load.cpuAvailable) "综合 = CPU×60% + 内存×40%"
+            else "当前仅统计内存 · 授权 Shizuku 后可读取 CPU",
+            color = c.sub.copy(alpha = 0.5f),
+            fontSize = 8.5.sp,
         )
     }
 }
