@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -577,6 +578,14 @@ fun AppRoot(
     }
     // root 授权状态（用户主动请求后才有值）
     var rootGranted by remember { mutableStateOf(false) }
+    // 系统负载：每 2 秒刷新一次（提权前参考，时序竞争类漏洞对负载敏感）
+    var systemLoad by remember { mutableStateOf(readSystemLoad()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(2000)
+            systemLoad = withContext(Dispatchers.IO) { readSystemLoad() }
+        }
+    }
     var autoRootOnBoot by remember { mutableStateOf(false) }
     var terminalMode by remember { mutableStateOf(TerminalMode.AppShell) }
     val effectiveProfile = remember(profile, rootGranted) {
@@ -722,7 +731,7 @@ fun AppRoot(
                 ) { t ->
                     when (t) {
                         0 -> HomeTab(
-                            backdrop, c, effectiveProfile,
+                            backdrop, c, effectiveProfile, systemLoad,
                             onOpenKernel = { showKernelDetail = true },
                             onRequestRoot = {
                                 scope.launch {
@@ -937,6 +946,7 @@ fun HomeTab(
     backdrop: Backdrop,
     c: ArbColors,
     profile: DeviceProfile,
+    systemLoad: SystemLoad,
     onOpenKernel: () -> Unit = {},
     onRequestRoot: () -> Unit = {},
 ) {
@@ -949,10 +959,9 @@ fun HomeTab(
     val readyCount = profile.chainStates.values.count { it == ChainState.Ready }
     val notPorted = profile.chainStates.values.count { it == ChainState.NotPorted }
     val fixedCount = profile.chainStates.values.count { it == ChainState.Fixed }
-    // 就绪度：Shizuku 0.35 + root 0.45 + 管理器 0.20
-    val readiness = (if (profile.shizukuReady) 0.35f else 0f) +
-        (if (profile.hasRoot) 0.45f else 0f) +
-        (if (profile.managerInstalled) 0.20f else 0f)
+    // 提权准备进度：Shizuku 0.35 + root 授权 0.45 + 管理器 0.20
+    val readinessItems = readinessOf(profile).first
+    val readiness = readinessOf(profile).second
 
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
@@ -997,7 +1006,7 @@ fun HomeTab(
                     StatusRing(
                         progress = readiness,
                         centerText = "${(readiness * 100).toInt()}%",
-                        centerSub = "就绪",
+                        centerSub = "准备",
                         c = c,
                     )
                 }
@@ -1046,6 +1055,11 @@ fun HomeTab(
                 }
 
                 Spacer(Modifier.height(14.dp))
+
+                // 系统负载：提权前参考（时序竞争类漏洞对负载敏感）
+                LoadBar(systemLoad, c)
+
+                Spacer(Modifier.height(12.dp))
 
                 // 内核识别入口（点击进详情）
                 KernelClickRow(profile, c, onOpenKernel)
@@ -1132,8 +1146,7 @@ fun HeroTile(
     }
 }
 
-/**
- * 状态环：270° 弧，显示「就绪度」。
+/** 状态环：270° 弧，显示「就绪度」。
  * 用 Canvas 直接画弧，比方格更紧凑、更有仪表感。
  */
 @Composable
@@ -1197,6 +1210,61 @@ fun StatusRing(
             )
             Text(centerSub, color = c.sub, fontSize = 8.5.sp)
         }
+    }
+}
+
+/** 系统负载条 + 提权建议 */
+@Composable
+fun LoadBar(load: SystemLoad, c: ArbColors) {
+    val color = when (load.level) {
+        LoadLevel.Low -> c.accent
+        LoadLevel.Medium -> WARN
+        LoadLevel.High -> RED
+    }
+    val anim by animateFloatAsState(
+        targetValue = load.overall.coerceIn(0f, 1f),
+        animationSpec = tween(700),
+        label = "loadBar",
+    )
+    Column {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("系统负载", color = c.sub, fontSize = 9.5.sp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "CPU ${(load.cpu * 100).toInt()}% · 内存 ${(load.mem * 100).toInt()}%",
+                    color = c.sub.copy(alpha = 0.6f), fontSize = 8.5.sp
+                )
+            }
+            Text(
+                "${load.percentText} · ${load.level.label}",
+                color = color, fontSize = 10.sp, fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(
+            Modifier.fillMaxWidth().height(6.dp)
+                .clip(RoundedCornerShape(3.dp))
+                .background(c.sub.copy(alpha = 0.14f))
+        ) {
+            Box(
+                Modifier.fillMaxWidth(anim.coerceIn(0.02f, 1f)).fillMaxHeight()
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(Brush.horizontalGradient(listOf(color.copy(alpha = 0.65f), color)))
+            )
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            if (load.readyForExploit) "负载适合，可以直接开始提权"
+            else "负载偏高，建议降到 45% 以下再提权（时序竞争类漏洞对负载敏感）",
+            color = if (load.readyForExploit) c.sub else WARN,
+            fontSize = 9.5.sp,
+            lineHeight = 13.sp,
+        )
     }
 }
 
