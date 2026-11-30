@@ -514,6 +514,7 @@ fun AppRoot(
     var openImageTool by remember { mutableStateOf(false) }
     var showKernelDetail by remember { mutableStateOf(false) }
     var showSpecialPerm by remember { mutableStateOf(false) }
+    var showWallpaperPicker by remember { mutableStateOf(false) }
     // 用 Miuix 原生的 layerBackdrop：记录背景层，玻璃按坐标原样重放并模糊，
     // 不手动 translate/绘制（那样会有坐标和缩放误差）
     val backdrop = rememberLayerBackdrop()
@@ -577,10 +578,11 @@ fun AppRoot(
     }
 
     // 侧滑/返回键：先退出内核详情 -> 再回首页 -> 都没有才退出 App
-    BackHandler(enabled = showKernelDetail || showSpecialPerm || tab != 0) {
+    BackHandler(enabled = showKernelDetail || showSpecialPerm || showWallpaperPicker || tab != 0) {
         when {
             showKernelDetail -> showKernelDetail = false
             showSpecialPerm -> showSpecialPerm = false
+            showWallpaperPicker -> showWallpaperPicker = false
             tab != 0 -> tab = 0
         }
     }
@@ -610,7 +612,7 @@ fun AppRoot(
         /* 内容层：不避让任何系统栏/底栏，内容一直铺到屏幕底，底栏悬浮其上 */
         Box(Modifier.fillMaxSize()) {
             AnimatedContent(
-                targetState = showKernelDetail to showSpecialPerm,
+                targetState = Triple(showKernelDetail, showSpecialPerm, showWallpaperPicker),
                 transitionSpec = {
                     if (!animationsOn) {
                         fadeIn(tween(1)) togetherWith fadeOut(tween(1))
@@ -635,10 +637,13 @@ fun AppRoot(
                 },
                 modifier = Modifier.fillMaxSize(),
                 label = "kernelPage"
-            ) { (isKernel, isPerm) ->
+            ) { (isKernel, isPerm, isWallpaper) ->
                 when {
                     isKernel -> KernelDetailPage(profile, backdrop, c) { showKernelDetail = false }
                     isPerm -> SpecialPermPage(backdrop, c, permState) { showSpecialPerm = false }
+                    isWallpaper -> WallpaperPickerPage(
+                        backdrop, c, wallpaperChoice, onWallpaperChoice
+                    ) { showWallpaperPicker = false }
                     else -> {
             // 终端页常驻组合：TerminalView 是 AndroidView，随 tab 切换销毁重建会明显卡顿。
             // 这里让终端页始终留在组合树里，只用透明度/层级切换可见性，View 只创建一次。
@@ -726,6 +731,7 @@ fun AppRoot(
                         3 -> SettingsTab(
                             backdrop, c, themeMode, onThemeMode, themeStyle, onThemeStyle,
                             wallpaperChoice, onWallpaperChoice,
+                            onOpenWallpaperPicker = { showWallpaperPicker = true },
                             animationsOn, onAnimationsToggle,
                             autoRootOnBoot = autoRootOnBoot,
                             onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot }
@@ -1981,27 +1987,13 @@ fun SettingsTab(
     onThemeStyle: (AppThemeStyle) -> Unit,
     wallpaperChoice: WallpaperChoice,
     onWallpaperChoice: (WallpaperChoice) -> Unit,
+    onOpenWallpaperPicker: () -> Unit,
     animationsOn: Boolean,
     onAnimationsToggle: () -> Unit,
     autoRootOnBoot: Boolean = false,
     onAutoRootToggle: () -> Unit = {},
 ) {
-    val ctx = LocalContext.current
-    var wallpaperMsg by remember { mutableStateOf<String?>(null) }
-    // 相册选图（自定义壁纸）
-    val pickWallpaper = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            val bmp = loadWallpaperFromUri(ctx, uri)
-            if (bmp != null) {
-                onWallpaperChoice(WallpaperChoice.Custom(bmp))
-                wallpaperMsg = "已应用自定义壁纸"
-            } else {
-                wallpaperMsg = "图片读取失败"
-            }
-        }
-    }
+    var themeMsg by remember { mutableStateOf<String?>(null) }
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
@@ -2015,85 +2007,31 @@ fun SettingsTab(
         }
         Spacer(Modifier.height(16.dp))
 
-        /* 背景壁纸（独立于主题） */
+        /* 背景壁纸（入口，详细选择在独立页面） */
         ArbCard(backdrop, c) {
+            Text("主题外观", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(6.dp))
             Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onOpenWallpaperPicker() }
+                    .padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("背景壁纸", color = c.sub, fontSize = 13.sp)
-                Text(
-                    if (c.isDark) "当前 · 深色" else "当前 · 浅色",
-                    color = c.sub.copy(alpha = 0.6f), fontSize = 10.sp
-                )
-            }
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "背景与主题独立，按色系挑选更协调",
-                color = c.sub.copy(alpha = 0.8f), fontSize = 10.5.sp
-            )
-            Spacer(Modifier.height(14.dp))
-
-            FollowThemeRow(c, wallpaperChoice is WallpaperChoice.ThemeDefault) {
-                onWallpaperChoice(WallpaperChoice.ThemeDefault)
-            }
-
-            val selectedId = (wallpaperChoice as? WallpaperChoice.Builtin)?.id
-
-            Spacer(Modifier.height(18.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("浅色系", color = c.sub.copy(alpha = 0.75f), fontSize = 10.5.sp)
-                Text("推荐浅色模式", color = c.sub.copy(alpha = 0.45f), fontSize = 9.sp)
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                wallpapersByTone(WallpaperTone.Light).forEach { bw ->
-                    WallpaperCard(bw, c, selectedId == bw.id) {
-                        onWallpaperChoice(WallpaperChoice.Builtin(bw.id))
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("深色系", color = c.sub.copy(alpha = 0.75f), fontSize = 10.5.sp)
-                Text("推荐深色模式", color = c.sub.copy(alpha = 0.45f), fontSize = 9.sp)
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                wallpapersByTone(WallpaperTone.Dark).forEach { bw ->
-                    WallpaperCard(bw, c, selectedId == bw.id) {
-                        onWallpaperChoice(WallpaperChoice.Builtin(bw.id))
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallActionButton("从相册选择", c) {
-                    pickWallpaper.launch(
-                        androidx.activity.result.PickVisualMediaRequest(
-                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
-                        )
+                Column(Modifier.weight(1f)) {
+                    Text("背景壁纸", color = c.text, fontSize = 14.5.sp)
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        when (val w = wallpaperChoice) {
+                            is WallpaperChoice.Builtin ->
+                                builtinWallpaperById(w.id)?.label ?: "内置壁纸"
+                            is WallpaperChoice.Custom -> "自定义图片"
+                            WallpaperChoice.ThemeDefault -> "跟随主题"
+                        },
+                        color = c.sub, fontSize = 10.5.sp
                     )
                 }
-                SmallActionButton("恢复默认", c) {
-                    onWallpaperChoice(WallpaperChoice.ThemeDefault)
-                    wallpaperMsg = "已恢复主题默认背景"
-                }
-            }
-            wallpaperMsg?.let { msg ->
-                Spacer(Modifier.height(10.dp))
-                Text(msg, color = c.accent, fontSize = 10.5.sp)
+                Text("›", color = c.accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -2109,11 +2047,15 @@ fun SettingsTab(
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallActionButton("导入主题包", c) {
-                    wallpaperMsg = "主题包导入即将支持"
+                    themeMsg = "主题包导入即将支持"
                 }
                 SmallActionButton("管理已安装", c) {
-                    wallpaperMsg = "已安装主题管理即将支持"
+                    themeMsg = "已安装主题管理即将支持"
                 }
+            }
+            themeMsg?.let { msg ->
+                Spacer(Modifier.height(10.dp))
+                Text(msg, color = c.accent, fontSize = 10.5.sp)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -2322,6 +2264,141 @@ fun SmallActionButton(label: String, c: ArbColors, onClick: () -> Unit) {
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(label, color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/* ---------------- 壁纸选择页 ---------------- */
+
+@Composable
+fun WallpaperPickerPage(
+    backdrop: Backdrop,
+    c: ArbColors,
+    wallpaperChoice: WallpaperChoice,
+    onWallpaperChoice: (WallpaperChoice) -> Unit,
+    onBack: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    var msg by remember { mutableStateOf<String?>(null) }
+    val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val bmp = loadWallpaperFromUri(ctx, uri)
+            if (bmp != null) {
+                onWallpaperChoice(WallpaperChoice.Custom(bmp))
+                msg = "已应用自定义壁纸"
+            } else {
+                msg = "图片读取失败"
+            }
+        }
+    }
+    val selectedId = (wallpaperChoice as? WallpaperChoice.Builtin)?.id
+
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
+            .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
+    ) {
+        Row(
+            Modifier.clip(RoundedCornerShape(10.dp)).clickable { onBack() }
+                .padding(vertical = 6.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("‹", color = c.accent, fontSize = 20.sp)
+            Spacer(Modifier.width(6.dp))
+            Text("返回", color = c.accent, fontSize = 14.sp)
+        }
+        Spacer(Modifier.height(8.dp))
+
+        ArbCard(backdrop, c) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("背景壁纸", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (c.isDark) "当前 · 深色" else "当前 · 浅色",
+                    color = c.sub.copy(alpha = 0.7f), fontSize = 10.sp
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "背景与主题独立，按色系挑选更协调",
+                color = c.sub, fontSize = 11.5.sp
+            )
+            Spacer(Modifier.height(14.dp))
+            FollowThemeRow(c, wallpaperChoice is WallpaperChoice.ThemeDefault) {
+                onWallpaperChoice(WallpaperChoice.ThemeDefault)
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // 浅色系
+        ArbCard(backdrop, c) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("浅色系", color = c.sub, fontSize = 13.sp)
+                Text("推荐浅色模式", color = c.sub.copy(alpha = 0.5f), fontSize = 9.5.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                wallpapersByTone(WallpaperTone.Light).forEach { bw ->
+                    WallpaperCard(bw, c, selectedId == bw.id) {
+                        onWallpaperChoice(WallpaperChoice.Builtin(bw.id))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // 深色系
+        ArbCard(backdrop, c) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("深色系", color = c.sub, fontSize = 13.sp)
+                Text("推荐深色模式", color = c.sub.copy(alpha = 0.5f), fontSize = 9.5.sp)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                wallpapersByTone(WallpaperTone.Dark).forEach { bw ->
+                    WallpaperCard(bw, c, selectedId == bw.id) {
+                        onWallpaperChoice(WallpaperChoice.Builtin(bw.id))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        ArbCard(backdrop, c) {
+            Text("自定义", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallActionButton("从相册选择", c) {
+                    pickImage.launch(
+                        androidx.activity.result.PickVisualMediaRequest(
+                            androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly
+                        )
+                    )
+                }
+                SmallActionButton("恢复默认", c) {
+                    onWallpaperChoice(WallpaperChoice.ThemeDefault)
+                    msg = "已恢复主题默认背景"
+                }
+            }
+            msg?.let {
+                Spacer(Modifier.height(10.dp))
+                Text(it, color = c.accent, fontSize = 10.5.sp)
+            }
+        }
     }
 }
 
