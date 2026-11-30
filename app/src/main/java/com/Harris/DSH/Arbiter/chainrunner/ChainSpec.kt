@@ -63,6 +63,23 @@ enum class KoInject {
     ModuleParam,
 }
 
+/**
+ * 漏洞触发所需的执行环境。
+ *
+ * 不同漏洞对 SELinux 域 / 设备节点 / 部署路径的要求不同：
+ *  - AppShell：app 自身 shell（untrusted_app 域），旧链（43499/43284）可触发
+ *  - AdbShell：Shizuku/Shevery 的 shell uid 2000（shell 域），新链（98260/99491）需要
+ *
+ * 后续加新漏洞时，必须明确声明它属于哪种环境。
+ */
+enum class ExecEnv {
+    /** app 自身 shell，无需 Shizuku/Shevery 授权（旧链 43499 ghostlock / 43284 dirtyfrag）。 */
+    AppShell,
+
+    /** Shizuku/Shevery 的 shell uid 2000（新链 98260 timer UAF / 99491 wacom UAF）。 */
+    AdbShell,
+}
+
 /** 标定配置（boot.img 标定引擎，fork uhidroot）。 */
 data class CalibrationSpec(
     val enabled: Boolean,
@@ -106,6 +123,7 @@ data class ChainSpec(
     val koLoad: KoLoadMode,
     val slideSource: SlideSource,
     val symResolution: SymResolution,
+    val execEnv: ExecEnv,
     val calibration: CalibrationSpec,
     val exploit: ExploitSpec,
     val ko: KoSpec,
