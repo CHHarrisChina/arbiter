@@ -417,8 +417,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 初始化 Shizuku 执行器（懒绑定需要 applicationContext）
         runCatching { ShizukuExecutor.init(this) }
-        // 初始化 Shevery 官方 API：快速拉取 binder（单次 IPC，不等待观察者）
-        runCatching { com.hamondev.shevery.api.SheveryPrivilege.connectFast(this) }
+        // 初始化 Shevery 官方 API：binder 拉取放到后台线程——
+        // 没授权时 Shevery binder 可能半死，主线程调用 connectFast 会阻塞导致灰屏。
+        Thread {
+            runCatching { com.hamondev.shevery.api.SheveryPrivilege.connectFast(this) }
+        }.start()
         // 终端预热：加载 JNI + 预建 emulator，避免首次切到终端页时卡顿
         Thread {
             runCatching { TerminalHolder.warmUp() }
