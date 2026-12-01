@@ -608,6 +608,16 @@ fun AppRoot(
     // 提权执行 UI 状态 + 日志流
     var exploitState by remember { mutableStateOf(ExploitUiState.Idle) }
     var exploitLog by remember { mutableStateOf(listOf<String>()) }
+    // 失败弹窗 + 成功动效
+    var exploitFailReason by remember { mutableStateOf<ExploitFailReason?>(null) }
+    var showSuccessEffect by remember { mutableStateOf(false) }
+    // 成功动效短暂展示后自动消失
+    LaunchedEffect(showSuccessEffect) {
+        if (showSuccessEffect) {
+            kotlinx.coroutines.delay(2200)
+            showSuccessEffect = false
+        }
+    }
     // 特殊权限刷新中
     var permRefreshing by remember { mutableStateOf(false) }
     val effectiveProfile = remember(profile, rootGranted) {
@@ -790,9 +800,11 @@ fun AppRoot(
                                 showChainPicker = true
                             },
                             onCancelExploit = {
-                                // 取消提权：回 Idle，清日志
+                                // 取消提权：回 Idle，清日志 + 失败/成功态
                                 exploitState = ExploitUiState.Idle
                                 exploitLog = emptyList()
+                                exploitFailReason = null
+                                showSuccessEffect = false
                             },
                             onBackFromExploit = {
                                 // 提权完成返回：回 Idle，刷新状态
@@ -975,12 +987,53 @@ fun AppRoot(
                                     exploitLog = exploitLog + "—— 模拟完成：${result.message} ——"
                                     exploiting = result.success
                                     exploitState = ExploitUiState.Done
+                                    // 结果映射：成功→成功动效，失败→失败弹窗
+                                    if (result.success) {
+                                        showSuccessEffect = true
+                                    } else {
+                                        exploitFailReason = when (result.stage) {
+                                            com.Harris.DSH.Arbiter.chainrunner.ChainStage.Preflight ->
+                                                ExploitFailReason.PreflightFail
+                                            com.Harris.DSH.Arbiter.chainrunner.ChainStage.ManagerScan ->
+                                                ExploitFailReason.KoFail
+                                            com.Harris.DSH.Arbiter.chainrunner.ChainStage.Trigger ->
+                                                ExploitFailReason.Miss
+                                            else -> ExploitFailReason.ExploitFail
+                                        }
+                                    }
                                 }
                             },
                         )
                     }
                 }
             }
+        }
+
+        /* 提权失败弹窗（覆盖层）：展示失败原因 + 重试/补救 */
+        exploitFailReason?.let { reason ->
+            ExploitFailDialog(
+                reason = reason,
+                c = c,
+                onRetry = {
+                    exploitFailReason = null
+                    // 重试：重新走提权流程（当前 dry-run，真实提权后重跑 SO）
+                    showChainPicker = true
+                },
+                onBack = {
+                    exploitFailReason = null
+                    exploitState = ExploitUiState.Idle
+                },
+            )
+        }
+
+        /* 提权成功动效（覆盖层）：短暂展示后自动消失 */
+        AnimatedVisibility(
+            visible = showSuccessEffect,
+            enter = fadeIn(tween(200)),
+            exit = fadeOut(tween(320)),
+            modifier = Modifier.align(Alignment.Center)
+        ) {
+            ExploitSuccessEffect(visible = true, c = c)
         }
         }
     }
