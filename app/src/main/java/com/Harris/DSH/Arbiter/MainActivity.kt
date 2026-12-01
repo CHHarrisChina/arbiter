@@ -585,10 +585,12 @@ fun AppRoot(
     var systemLoad by remember { mutableStateOf(readSystemLoad(shellAvailable = false)) }
     LaunchedEffect(Unit) {
         while (true) {
-            // 主动刷新权限：清缓存 + 重新检测。权限被取消（Shizuku 重启/授权撤销）后，
-            // 3 秒内自动恢复「未授权」状态，而不是卡在旧的「已授权」缓存里。
-            ShizukuExecutor.invalidateCache()
-            val shell = runCatching { ShizukuExecutor.hasPermission() }.getOrDefault(false)
+            // 权限检测含 binder 调用（pingBinder），必须在 IO 线程——
+            // 无线调试软件死亡时 binder 调用会挂起，放主线程会卡死整个 UI（灰色界面）。
+            val shell = withContext(Dispatchers.IO) {
+                ShizukuExecutor.invalidateCache()
+                runCatching { ShizukuExecutor.hasPermission() }.getOrDefault(false)
+            }
             systemLoad = withContext(Dispatchers.IO) { readSystemLoad(shell) }
             // 权限状态变化时同步刷新 profile（首页「已授权/未授权」跟着变）
             if (profile.shizukuReady != shell) {
