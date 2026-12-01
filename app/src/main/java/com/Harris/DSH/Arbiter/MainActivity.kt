@@ -585,8 +585,15 @@ fun AppRoot(
     var systemLoad by remember { mutableStateOf(readSystemLoad(shellAvailable = false)) }
     LaunchedEffect(Unit) {
         while (true) {
+            // 主动刷新权限：清缓存 + 重新检测。权限被取消（Shizuku 重启/授权撤销）后，
+            // 3 秒内自动恢复「未授权」状态，而不是卡在旧的「已授权」缓存里。
+            ShizukuExecutor.invalidateCache()
             val shell = runCatching { ShizukuExecutor.hasPermission() }.getOrDefault(false)
             systemLoad = withContext(Dispatchers.IO) { readSystemLoad(shell) }
+            // 权限状态变化时同步刷新 profile（首页「已授权/未授权」跟着变）
+            if (profile.shizukuReady != shell) {
+                profile = profile.copy(shizukuReady = shell)
+            }
             kotlinx.coroutines.delay(3000)
         }
     }
@@ -599,6 +606,8 @@ fun AppRoot(
     // 提权执行 UI 状态 + 日志流
     var exploitState by remember { mutableStateOf(ExploitUiState.Idle) }
     var exploitLog by remember { mutableStateOf(listOf<String>()) }
+    // 特殊权限刷新中
+    var permRefreshing by remember { mutableStateOf(false) }
     val effectiveProfile = remember(profile, rootGranted) {
         profile.copy(
             hasRoot = rootGranted,
@@ -678,7 +687,27 @@ fun AppRoot(
             ) { (isKernel, isPerm, isWallpaper) ->
                 when {
                     isKernel -> KernelDetailPage(profile, backdrop, c) { showKernelDetail = false }
-                    isPerm -> SpecialPermPage(backdrop, c, permState) { showSpecialPerm = false }
+                    isPerm -> SpecialPermPage(
+                        backdrop, c, permState,
+                        refreshing = permRefreshing,
+                        onRefresh = {
+                            scope.launch {
+                                permRefreshing = true
+                                withContext(Dispatchers.IO) {
+                                    // 清权限缓存 + 重新探测（权限取消后能立即恢复）
+                                    ShizukuExecutor.invalidateCache()
+                                    StellarExecutor.invalidateCache()
+                                    val ps = runCatching { PermProbe.probe(ctx) }.getOrNull()
+                                    val p = runCatching { DeviceProbe.probe(ctx) }.getOrNull()
+                                    withContext(Dispatchers.Main.immediate) {
+                                        if (ps != null) permState = ps
+                                        if (p != null) profile = p
+                                    }
+                                }
+                                permRefreshing = false
+                            }
+                        },
+                    ) { showSpecialPerm = false }
                     isWallpaper -> WallpaperPickerPage(
                         backdrop, c, wallpaperChoice, onWallpaperChoice
                     ) { showWallpaperPicker = false }
@@ -2558,6 +2587,8 @@ fun SpecialPermPage(
     backdrop: Backdrop,
     c: ArbColors,
     state: SpecialPermState,
+    refreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     Column(
@@ -2577,12 +2608,37 @@ fun SpecialPermPage(
 
         /* 概览 */
         ArbCard(backdrop, c) {
-            Text("特殊权限接口", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "无线调试 ${state.installedChannels} 个渠道可用 · Root 2 条路径",
-                color = c.sub, fontSize = 11.5.sp
-            )
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("特殊权限接口", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "无线调试 ${state.installedChannels} 个渠道可用 · Root 2 条路径",
+                        color = c.sub, fontSize = 11.5.sp
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                // 主动刷新权限状态（权限被取消后可手动重检）
+                Box(
+                    Modifier.clip(RoundedCornerShape(10.dp))
+                        .background(c.accent.copy(alpha = 0.12f))
+                        .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .clickable(enabled = !refreshing) { onRefresh() }
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (refreshing) "刷新中…" else "刷新",
+                        color = c.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(16.dp))
