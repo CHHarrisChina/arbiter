@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Shizuku 权限声明（ADB shell 通道） -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
@@ -40,12 +41,17 @@
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <!-- Shevery 原生 API binder 接入点（connectFast / execFast） -->
+        <!-- Shevery 原生 API binder 接入点（connectFast / execFast）：
+             移除该 provider —— 它的 onCreate 会连接 Shevery 管理器，被 MIUI 自启动
+             拦截后反复重试，阻塞主线程导致启动灰屏 10 秒。
+             SheveryExecutor.hasPermission 用本地 checkSelfPermission，不依赖此 provider，
+             移除后 Shevery 通道降级（Shizuku + Stellar 仍可用）。 -->
         <provider
             android:name="com.hamondev.shevery.api.SheveryProvider"
             android:authorities="${applicationId}.shevery"
             android:multiprocess="false"
             android:enabled="true"
-            android:exported="true" />
+            android:exported="true"
+            tools:node="remove" />
     </application>
 </manifest>
