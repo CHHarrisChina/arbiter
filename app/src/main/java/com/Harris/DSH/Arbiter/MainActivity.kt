@@ -1061,6 +1061,51 @@ fun AppRoot(
         }
 
         /* 提权失败弹窗（覆盖层）：展示失败原因 + 重试/补救 */
+        /* 未授权无线调试：不跳转，明确告知怎么授权。
+           之前只设了状态没有 UI，用户看到的就是「按钮点不动」。 */
+        if (pendingShizukuPrompt) {
+            ThemeDialog(
+                visible = true,
+                onDismiss = { pendingShizukuPrompt = false },
+                backdrop = backdrop,
+                c = c,
+            ) {
+                Text("需要无线调试授权", color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "提权链需要以 shell 身份（uid 2000）运行，所以必须先开启无线调试并授权。",
+                    color = c.sub, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(c.accent.copy(alpha = 0.08f))
+                        .padding(12.dp)
+                ) {
+                    Text("步骤", color = c.sub, fontSize = 10.5.sp)
+                    Spacer(Modifier.height(5.dp))
+                    Text(
+                        "1. 设置 → 开发者选项 → 无线调试（开启）\n" +
+                        "2. 返回 Arbiter，点下方「去授权」\n" +
+                        "3. 授权后状态会自动刷新",
+                        color = c.text, fontSize = 11.5.sp, lineHeight = 18.sp,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ArbButton("知道了", c.sub, Modifier.weight(1f).height(44.dp)) {
+                        pendingShizukuPrompt = false
+                    }
+                    ArbButton("去授权", c.accent, Modifier.weight(1f).height(44.dp)) {
+                        pendingShizukuPrompt = false
+                        (ctx as? android.app.Activity)?.let {
+                            ShizukuExecutor.requestPermission(it, SHIZUKU_PERM_REQUEST)
+                        }
+                    }
+                }
+            }
+        }
+
         exploitFailReason?.let { reason ->
             ExploitFailDialog(
                 reason = reason,
