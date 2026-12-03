@@ -75,20 +75,10 @@ data class ManagerCandidate(
     val builtin: Boolean,
 )
 
-/** KO 加载路线（三路线）。 */
-enum class KoRoute(val label: String) {
-    /** 路线 1：动态，提取管理器 ksud → late-load。 */
-    KsudLateLoad("动态 · ksud late-load"),
-
-    /** 路线 2：动态，内置 preload.so → LD_PRELOAD。 */
-    LdPreload("动态 · LD_PRELOAD"),
-
-    /** 路线 3：静态，魔改 KO + SO 填符号 + finit_module。 */
-    StaticKo("静态 · 魔改 KO"),
-}
-
 /**
  * ChainRunner 门面：串起预检 + 各阶段 + KO 路线。
+ *
+ * KO 路线的定义与执行器在 [KoRouteExecutor]（同包），这里只消费它。
  */
 class ChainRunner(
     private val calibrator: Calibrator?,
@@ -149,18 +139,55 @@ class ChainRunner(
                 listener.onStage(ChainStage.Preflight, "$tag ⚠ ${fragmentCheck.detail}")
         }
 
-        // 闸门 3：管理器扫描
+        // ── 闸门 3：管理器扫描 + 路线适配 ──
         listener.onStage(ChainStage.ManagerScan, "$tag 扫描管理器…")
-        val managers = managerScanner.scan()
-        if (managers.isEmpty()) {
+        val detected = managerScanner.scan()
+        if (detected.isEmpty()) {
             val msg = "预检失败：未检测到可用的 root 管理器"
             listener.onStage(ChainStage.ManagerScan, "$tag ❌ $msg")
             return ChainResult(spec.chainId, false, ChainStage.ManagerScan, msg)
         }
-        val selected = managers.first()
+
+        /*
+         * 路线适配规则（决定「这个管理器到底能不能用」）：
+         *
+         * ① 静态（魔改 KO）：只能用于 spec.managers 白名单里的管理器。
+         *    不在名单 ⇒ 我们没有针对它的魔改 KO，不能静态加载。
+         *
+         * ② 动态（ksud late-load / LD_PRELOAD）：本身不限管理器，
+         *    但 **影子表链（玄戒）禁止走动态**：
+         *    那类内核的 .rodata 改不动，官方 KSU 会"假装装上 dispatcher"，
+         *    随后 execve/setresuid 全部 -ENOSYS → zygote 起不来 → 黑屏重启。
+         *    所以玄戒链只允许 静态 + 魔改 KO。
+         */
+        if (spec.koLoad == KoLoadMode.ShadowTable && route != KoRoute.StaticKo) {
+            val msg = "本链（${spec.platform}）只能用静态加载（魔改 KO）。" +
+                "该平台内核禁止改写 .rodata，走动态会让 KSU 假成功、系统黑屏重启。"
+            listener.onStage(ChainStage.ManagerScan, "$tag ❌ $msg")
+            return ChainResult(spec.chainId, false, ChainStage.ManagerScan, msg)
+        }
+
+        val supported =
+            if (route == KoRoute.StaticKo) detected.filter { spec.managers.containsKey(it.packageName) }
+            else detected
+
+        if (supported.isEmpty()) {
+            val gotList = detected.joinToString("、") { "${it.label}(${it.packageName})" }
+            val allowList = spec.managers.keys.joinToString("、") { pkg ->
+                val name = com.Harris.DSH.Arbiter.STATIC_MANAGERS[pkg]
+                if (name != null) "$name($pkg)" else pkg
+            }
+            val msg = "当前管理器不支持静态加载。检测到：$gotList；本链只支持：$allowList"
+            listener.onStage(ChainStage.ManagerScan, "$tag ❌ $msg")
+            return ChainResult(spec.chainId, false, ChainStage.ManagerScan, msg)
+        }
+
+        val selected = supported.first()
+        val selectedKo = spec.managers[selected.packageName]?.ko
         listener.onStage(
             ChainStage.ManagerScan,
-            "$tag ✓ 管理器：${selected.label}（${selected.packageName}）",
+            "$tag ✓ 管理器：${selected.label}（${selected.packageName}）" +
+                if (selectedKo != null) " → KO: $selectedKo" else "",
         )
 
         // ── Prepare：部署资产 ──
@@ -175,11 +202,15 @@ class ChainRunner(
         )
         when (route) {
             KoRoute.KsudLateLoad ->
-                listener.onStage(ChainStage.Prepare, "$tag   提取管理器 ksud → /data/local/tmp/ksud")
-            KoRoute.LdPreload ->
-                listener.onStage(ChainStage.Prepare, "$tag   部署 preload.so → LD_PRELOAD 注入")
+                listener.onStage(
+                    ChainStage.Prepare,
+                    "$tag   复制管理器 ksud 到私有目录（原路径随机后缀会变，且通常无 +x）",
+                )
             KoRoute.StaticKo ->
-                listener.onStage(ChainStage.Prepare, "$tag   魔改 KO 用 memfd 加载（不落盘，避开 shell_data_file 标签）")
+                listener.onStage(
+                    ChainStage.Prepare,
+                    "$tag   魔改 KO 用偏移表填符号 + memfd 加载（不落盘，避开 shell_data_file 标签）",
+                )
         }
 
         // ── Trigger：执行提权 ──

@@ -229,6 +229,22 @@ data class ReadinessItem(
 
 /** 根据设备状态生成准备项与总进度。 */
 fun readinessOf(profile: DeviceProfile, inProgress: Boolean = false): Pair<List<ReadinessItem>, Float> {
+    // 提权状态文案：区分「已越狱 / 已解锁」，而不是一律「提权成功」。
+    // 依据是 RootEvidence（不依赖 su 授权），所以「已提权但没授权无线调试」时
+    // 也能正确显示，不会再误报「待提权」。
+    val ev = profile.rootEvidence
+    val rootOk = profile.hasRoot
+    val rootOkLabel = when (ev?.privilege) {
+        RootEvidence.Privilege.Jailbreak -> "已越狱"
+        RootEvidence.Privilege.Permanent -> "已解锁"
+        else -> "提权成功"
+    }
+    val rootDetail = when (ev?.privilege) {
+        RootEvidence.Privilege.Jailbreak -> "Bootloader 上锁 · 运行在越狱态"
+        RootEvidence.Privilege.Permanent -> "Bootloader 已解锁 · 永久提权"
+        else -> "由提权链获取 uid 0"
+    }
+
     val items = listOf(
         ReadinessItem(
             "Shizuku 通道", profile.shizukuReady, 0.35f,
@@ -236,18 +252,144 @@ fun readinessOf(profile: DeviceProfile, inProgress: Boolean = false): Pair<List<
             okLabel = "已授权", pendingLabel = "待授权",
         ),
         ReadinessItem(
-            "root 提权", profile.hasRoot, 0.45f,
-            "由提权链获取 uid 0",
-            okLabel = "提权成功", pendingLabel = "待提权",
-            inProgress = inProgress && !profile.hasRoot,
+            "root 提权", rootOk, 0.45f,
+            rootDetail,
+            okLabel = rootOkLabel, pendingLabel = "待提权",
+            inProgress = inProgress && !rootOk,
         ),
         ReadinessItem(
             "root 管理器", profile.managerInstalled, 0.20f,
             "KernelSU / SukiSU 等，负责加载内核模块",
             okLabel = "管理器已加载", pendingLabel = "待提权",
-            inProgress = inProgress && profile.hasRoot && !profile.managerInstalled,
+            inProgress = inProgress && rootOk && !profile.managerInstalled,
         ),
     )
     val progress = items.filter { it.ok }.sumOf { it.weight.toDouble() }.toFloat()
     return items to progress
+}
+
+/* ==================== 设备预热门禁 ====================
+ *
+ * 为什么需要：这条链依赖「B 片被 discard 后正好被 spray 覆盖」。设备刚开机时
+ * SLUB/buddy 的碎片状态还在剧烈变化，覆盖窗口几乎抓不住，而抓不住的后果不是
+ * 「没命中」而是**内核 panic**（reap 时 rb_erase 读到 SLUB freepointer）。
+ *
+ * 实测数据（同一台 prague）：
+ *   uptime 约 2 分钟   → 3 次尝试，2 次 panic
+ *   uptime 606~620 秒  → 3 次尝试，3 次命中
+ * 茶叶方的反馈同样是「刚启动 5~10 分钟内失败率 >95%」。
+ *
+ * 所以这不是「建议」，是硬门槛：没到时间就拒绝运行，而不是让用户点了之后死机。
+ */
+
+/** 硬门槛：低于这个秒数直接拒绝运行 */
+const val WARMUP_HARD_MIN_SEC = 480L      // 8 分钟
+/** 建议值：达到它最稳（8~10 分钟之间允许运行，但会提示） */
+const val WARMUP_PREFERRED_SEC = 600L     // 10 分钟
+
+enum class WarmupLevel {
+    /** uptime 读不到，无法判断；不阻塞，但要说明 */
+    Unknown,
+    /** 未到硬门槛：禁止运行 */
+    TooEarly,
+    /** 已过硬门槛但未到建议值：允许运行，提示更稳 */
+    SuggestWait,
+    /** 已充分预热 */
+    Ready,
+}
+
+data class WarmupInfo(
+    val uptimeSec: Long,
+    val known: Boolean = true,
+) {
+    val level: WarmupLevel
+        get() = when {
+            !known -> WarmupLevel.Unknown
+            uptimeSec < WARMUP_HARD_MIN_SEC -> WarmupLevel.TooEarly
+            uptimeSec < WARMUP_PREFERRED_SEC -> WarmupLevel.SuggestWait
+            else -> WarmupLevel.Ready
+        }
+
+    /** 是否允许开始提权 */
+    val canStart: Boolean get() = level != WarmupLevel.TooEarly
+
+    /** 距离硬门槛还差多少秒 */
+    val remainingSec: Long get() = (WARMUP_HARD_MIN_SEC - uptimeSec).coerceAtLeast(0L)
+
+    /** 距离建议值还差多少秒 */
+    val remainingToBestSec: Long get() = (WARMUP_PREFERRED_SEC - uptimeSec).coerceAtLeast(0L)
+
+    /** 预热进度 0..1（按建议值算，用于画倒计时环） */
+    val progress: Float
+        get() = if (!known) 1f
+        else (uptimeSec.toFloat() / WARMUP_PREFERRED_SEC.toFloat()).coerceIn(0f, 1f)
+
+    /** 剩余时间的可读文案，例如「3 分 20 秒」 */
+    fun remainingText(sec: Long = remainingSec): String {
+        if (sec <= 0L) return "0 秒"
+        val m = sec / 60
+        val s = sec % 60
+        return when {
+            m <= 0L -> "$s 秒"
+            s == 0L -> "$m 分钟"
+            else -> "$m 分 $s 秒"
+        }
+    }
+
+    /** 门禁卡片的标题 */
+    val title: String
+        get() = when (level) {
+            WarmupLevel.TooEarly -> "设备还在预热"
+            WarmupLevel.SuggestWait -> "可以开始了，但再等等更稳"
+            WarmupLevel.Ready -> "设备已预热"
+            WarmupLevel.Unknown -> "无法读取开机时长"
+        }
+
+    /** 门禁卡片的正文 */
+    val detail: String
+        get() = when (level) {
+            WarmupLevel.TooEarly ->
+                "刚开机时内存碎片还在变化，此时提权容易失败并导致重启。" +
+                    "请再等 ${remainingText()}。"
+            WarmupLevel.SuggestWait ->
+                "建议再等 ${remainingText(remainingToBestSec)}，成功率会更高。现在也可以开始。"
+            WarmupLevel.Ready -> "开机 ${remainingText(uptimeSec)}，状态已稳定。"
+            WarmupLevel.Unknown ->
+                "读不到 /proc/uptime，无法判断预热状态。若刚开机，建议先静置 10 分钟。"
+        }
+}
+
+/** 读取开机时长（秒）。失败返回 null。 */
+fun readUptimeSeconds(): Long? {
+    // 1) 首选 Android API：elapsedRealtime() = 开机以来的毫秒数（含深睡眠），
+    //    语义与 /proc/uptime 一致（uptime 同样包含睡眠时间），且不需要任何权限。
+    //    实测本机 SELinux 禁止 app 读 /proc/uptime（Permission denied），
+    //    所以这里不能依赖文件读取。
+    runCatching {
+        return android.os.SystemClock.elapsedRealtime() / 1000L
+    }
+    // 2) 兜底：直接读文件（部分机型允许）
+    runCatching {
+        val text = File("/proc/uptime").readText()
+        val first = text.trim().substringBefore(' ')
+        first.toDoubleOrNull()?.let { return it.toLong() }
+    }
+    // 3) 最后才走 shell 通道（需要 Shizuku/root，启动早期通常还没授权）
+    runCatching {
+        val viaShevery = execViaShevery(arrayOf("cat", "/proc/uptime"))
+        val first = viaShevery?.trim()?.substringBefore(' ')
+        first?.toDoubleOrNull()?.let { return it.toLong() }
+    }
+    runCatching {
+        val viaNew = execViaNewProcess("cat /proc/uptime")
+        val first = viaNew?.trim()?.substringBefore(' ')
+        first?.toDoubleOrNull()?.let { return it.toLong() }
+    }
+    return null
+}
+
+/** 读取预热状态。读不到时不阻塞（按 Unknown 处理）。 */
+fun readWarmup(): WarmupInfo {
+    val up = readUptimeSeconds()
+    return if (up == null) WarmupInfo(0L, known = false) else WarmupInfo(up, known = true)
 }

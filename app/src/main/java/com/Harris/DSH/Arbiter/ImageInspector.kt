@@ -99,6 +99,50 @@ object ImageInspector {
         return ImageInfo(file.name, file.absolutePath, size, "boot.img", fields, kernelVersion)
     }
 
+    /* ---------- 内核段提取（供符号表解析使用） ---------- */
+
+    /**
+     * 从 boot.img / init_boot.img 中取出 kernel 段（裸 arm64 Image）。
+     *
+     * 偏移规则按 header 版本区分，这点很容易搞错：
+     *  - **v0 ~ v2**：header 占满一整页，kernel 从 `page_size`（通常 2048）开始
+     *  - **v3 ~ v4**：不再按页对齐，kernel 直接跟在 `header_size` 之后
+     *
+     * init_boot.img 只含 ramdisk（kernel_size = 0），此时返回 null —— 调用方应提示
+     * 用户改选 boot.img。
+     *
+     * @return kernel 段字节；不是 boot 镜像、无内核、或读取失败都返回 null
+     */
+    fun extractKernel(file: File): ByteArray? = runCatching {
+        RandomAccessFile(file, "r").use { raf ->
+            val head = ByteArray(64)
+            if (raf.read(head) != head.size) return@runCatching null
+            if (!startsWith(head, MAGIC_ANDROID)) return@runCatching null
+
+            val bb = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+            val kernelSize = bb.getInt(8)
+            val headerSize = bb.getInt(20)
+            val pageSize = bb.getInt(36)
+            val headerVersion = bb.getInt(40)
+
+            // 合理性校验：太小的多半是 init_boot（无内核），太大的可能是读错了字段
+            if (kernelSize <= 0 || kernelSize > 128 * 1024 * 1024) return@runCatching null
+
+            val dataOffset = if (headerVersion >= 3) headerSize.toLong() else pageSize.toLong()
+            if (dataOffset <= 0 || dataOffset + kernelSize > file.length()) {
+                return@runCatching null
+            }
+
+            val buf = ByteArray(kernelSize)
+            raf.seek(dataOffset)
+            raf.readFully(buf)
+            buf
+        }
+    }.getOrNull()
+
+    /** 便于 UI 判断：该文件里有没有内核段。 */
+    fun hasKernel(file: File): Boolean = extractKernel(file) != null
+
     /* ---------- vbmeta ---------- */
 
     private fun parseVbmeta(head: ByteArray, file: File, size: Long): ImageInfo {

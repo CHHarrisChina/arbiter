@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop as KyantBackdrop
@@ -99,6 +100,22 @@ fun ChainCompass(
     val dead = metas.filter {
         val s = states[it.id]
         s == ChainState.Fixed || s == ChainState.Unsupported
+    }
+    // 开发中的 CVE 链（如 99491）：仍要出现在轮盘上，但显示灰色。
+    // 之前漏了这个分支，所以 99491 直接消失了。
+    val devCves = metas.filter { states[it.id] == ChainState.InDevelopment }
+
+    // 专用机型链（玄戒 O1）：单独走最外圈副轨道。
+    // 把它转成 CveMeta 复用 CompassNode，id 加前缀避免与 CVE 链冲突。
+    val dedicatedAsCve = dedicated.map { d ->
+        com.Harris.DSH.Arbiter.CveMeta(
+            id = "dedicated:${d.apk}",
+            title = "XING-${d.cve.substringAfterLast('-')}",
+            kernelRange = "自研 SoC",
+            adapted = false,
+            canJump = false,
+            inDevelopment = d.state == ChainState.InDevelopment,
+        )
     }
 
     var selected by remember { mutableStateOf<CveMeta?>(null) }
@@ -161,15 +178,26 @@ fun ChainCompass(
     }
 
     Column(modifier.fillMaxWidth()) {
+        // 罗盘尺寸自适应：
+        //   基准 430dp（设计稿），但不超过屏幕高度的 52%，也不小于 250dp。
+        //   圈内所有半径按同一比例缩放，否则小屏上 152dp 的外环会被裁掉。
+        val cfg = LocalConfiguration.current
+        val baseDp = 430.dp
+        val maxByScreen = (cfg.screenHeightDp * 0.52f).dp
+        val compassSize = minOf(baseDp, maxByScreen).coerceAtLeast(250.dp)
+        val s = compassSize / baseDp          // 缩放系数
+
         Box(
-            Modifier.fillMaxWidth().height(430.dp),
+            Modifier.fillMaxWidth().height(compassSize),
             contentAlignment = Alignment.Center,
         ) {
-            val ringReady = with(density) { 84.dp.toPx() }
-            val ringNot = with(density) { 118.dp.toPx() }
-            val ringDead = with(density) { 152.dp.toPx() }
-            val nodeR = with(density) { 26.dp.toPx() }
-            val coreRadius = with(density) { 44.dp.toPx() }
+            val ringReady = with(density) { (82.dp * s).toPx() }
+            val ringNot = with(density) { (110.dp * s).toPx() }
+            val ringDead = with(density) { (138.dp * s).toPx() }
+            // 副轨道：专用机型链（玄戒 O1）走最外圈，半径明显大于其它三条
+            val ringDedicated = with(density) { (164.dp * s).toPx() }
+            val nodeR = with(density) { (26.dp * s).toPx() }
+            val coreRadius = with(density) { (44.dp * s).toPx() }
             Canvas(Modifier.fillMaxSize()) {
                 // 在 draw 阶段读时间：只触发重绘，不触发 composition 重组
                 val t = timeSec.floatValue
@@ -185,6 +213,11 @@ fun ChainCompass(
                 drawCircle(track, ringReady, center, style = Stroke(1.4.dp.toPx(), pathEffect = dash))
                 drawCircle(track.copy(alpha = 0.14f), ringNot, center, style = Stroke(1.1.dp.toPx(), pathEffect = dash))
                 drawCircle(track.copy(alpha = 0.09f), ringDead, center, style = Stroke(0.9.dp.toPx(), pathEffect = dash))
+                // 副轨道（玄戒 O1）：之前漏画，所以「轨道没区别」——只有球在动，看不见圈
+                drawCircle(
+                    c.sub.copy(alpha = 0.11f), ringDedicated, center,
+                    style = Stroke(0.9.dp.toPx(), pathEffect = dash)
+                )
 
                 drawArc(
                     color = c.accent.copy(alpha = 0.55f * glow),
@@ -285,6 +318,47 @@ fun ChainCompass(
                 )
             }
 
+            // 开发中的 CVE 链（99491）：留在轮盘上，灰色显示，不可选。
+            // 位置沿用死状态轨道，避免多出一条轨道把布局撑开。
+            devCves.forEachIndexed { i, meta ->
+                CompassNode(
+                    meta, ChainState.InDevelopment, timeSec, c, liquid,
+                    ring = ringDead,
+                    baseAngle = angleOf(i, devCves.size) + 180f,   // 与死状态错开，不重叠
+                    orbitSpeed = 0.5f,
+                    speedJitter = jitterOf(i + 3),
+                    radiusOffset = with(density) { (radiusOffsetOf(i) * 16).dp.toPx() },
+                    nodeR = nodeR,
+                    coreRadius = coreRadius,
+                    pinned = false,
+                    onTap = {},
+                    onCenterDrop = { reject = true },
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+
+            // 专用机型链（玄戒 O1 ×2）：最外圈副轨道。
+            // 与上面三条轨道刻意做出差别，一眼能看出「这是另一类东西」：
+            //   半径 188dp（其余最大 152dp）
+            //   速度 0.32f 且反向（其余 1.0 / -0.7 / 0.5）
+            //   极慢 + 反向 = 「沉重的、外来的」感觉，契合独立链驱动定位
+            dedicatedAsCve.forEachIndexed { i, meta ->
+                CompassNode(
+                    meta, ChainState.InDevelopment, timeSec, c, liquid,
+                    ring = ringDedicated,
+                    baseAngle = angleOf(i, dedicatedAsCve.size) + 90f,
+                    orbitSpeed = -0.32f,
+                    speedJitter = 0f,          // 副轨道不抖动，更稳、更"沉"
+                    radiusOffset = 0f,
+                    nodeR = nodeR * 0.92f,     // 略小一点，与外圈搭配更协调
+                    coreRadius = coreRadius,
+                    pinned = false,
+                    onTap = {},
+                    onCenterDrop = { reject = true },
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+
             // 中心核心；确认时变成「确定」按钮
             if (confirmVisible && hoveringMeta != null) {
                 Box(
@@ -316,10 +390,8 @@ fun ChainCompass(
             ChainDetail(sel, notes[sel.id] ?: "", c, onSelect)
         }
 
-        if (dedicated.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
-            DedicatedSection(dedicated, c)
-        }
+        // 已删除 DedicatedSection：玄戒 O1 已经作为副轨道气泡出现在轮盘上，
+        // 下方再列一遍是冗余展示，用户明确要求去掉。
     }
 }
 
@@ -396,25 +468,55 @@ private fun CompassNode(
     fun angleNow(): Float =
         baseAngle + (timeSec.floatValue - phaseOffset) * 30f * effSpeed * PI.toFloat() / 180f
 
-    // 拖拽中 tween(0) 立即跟手；松手切 spring 弹回
+    // 拖拽中 tween(0) 立即跟手；松手切 spring 弹回。
+    // 弹回力度跟主题走：玻璃「有粘性」所以回弹更明显，极简/纸张干脆收住。
+    val motion = currentMotion()
+    val themeStyle = LocalThemeStyle.current
+    val releaseSpec = when (themeStyle) {
+        AppThemeStyle.LiquidGlass -> spring<Float>(dampingRatio = 0.55f, stiffness = 420f)
+        AppThemeStyle.Paper -> spring<Float>(dampingRatio = 0.92f, stiffness = 620f)
+        AppThemeStyle.Minimal -> spring<Float>(dampingRatio = 0.80f, stiffness = 540f)
+    }
     val dragX by animateFloatAsState(
         targetValue = dragTargetX,
-        animationSpec = if (dragging) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f),
+        animationSpec = if (dragging) tween(0) else releaseSpec,
         label = "dragX",
     )
     val dragY by animateFloatAsState(
         targetValue = dragTargetY,
-        animationSpec = if (dragging) tween(0) else spring(dampingRatio = 0.6f, stiffness = 500f),
+        animationSpec = if (dragging) tween(0) else releaseSpec,
         label = "dragY",
     )
 
-    // Q 弹形变：松手弹回 / 被红圈拒绝时挤压一下再回弹
+    // Q 弹形变：松手弹回 / 被红圈拒绝时挤压一下再回弹。
+    // 挤压幅度与回弹时长按主题区分：
+    //   玻璃 —— 捏得更狠（0.62）、回弹更久，像软胶
+    //   纸张 —— 轻微挤压（0.30）、快速收住，像硬卡纸
+    //   极简 —— 居中且短促
     val squash = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
+    val squashPeak = when (themeStyle) {
+        AppThemeStyle.LiquidGlass -> 0.62f
+        AppThemeStyle.Paper -> 0.30f
+        AppThemeStyle.Minimal -> 0.46f
+    }
+    val squashIn = when (themeStyle) {
+        AppThemeStyle.LiquidGlass -> 90
+        AppThemeStyle.Paper -> 55
+        AppThemeStyle.Minimal -> 70
+    }
+    val squashBack = when (themeStyle) {
+        AppThemeStyle.LiquidGlass ->
+            spring<Float>(dampingRatio = 0.26f, stiffness = 300f)   // 明显回弹
+        AppThemeStyle.Paper ->
+            spring<Float>(dampingRatio = 0.95f, stiffness = 700f)   // 不回弹，硬收
+        AppThemeStyle.Minimal ->
+            spring<Float>(dampingRatio = 0.42f, stiffness = 380f)
+    }
     val bounce: () -> Unit = {
         scope.launch {
-            squash.animateTo(0.55f, tween(70))
-            squash.animateTo(0f, spring(dampingRatio = 0.30f, stiffness = 340f))
+            squash.animateTo(squashPeak, tween(squashIn, easing = motion.enterEasing))
+            squash.animateTo(0f, squashBack)
         }
     }
 
@@ -511,7 +613,7 @@ private fun CompassNode(
         )
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                meta.id.removePrefix("CVE-2026-"),
+                if (meta.id.startsWith("dedicated:")) meta.title else meta.id.removePrefix("CVE-2026-"),
                 color = c.text.copy(alpha = alpha),
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
@@ -596,7 +698,10 @@ private fun ChainDetail(
             .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
             .padding(14.dp),
     ) {
-        Text(meta.id, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(
+            if (meta.id.startsWith("dedicated:")) meta.title else meta.id,
+            color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Bold
+        )
         Spacer(Modifier.height(3.dp))
         Text("${meta.title} · ${meta.kernelRange}", color = c.sub, fontSize = 11.sp, fontFamily = KernelFont)
         if (note.isNotBlank()) {
@@ -610,32 +715,3 @@ private fun ChainDetail(
     }
 }
 
-@Composable
-private fun DedicatedSection(
-    dedicated: List<DedicatedMeta>,
-    c: ArbColors,
-) {
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(c.cardSolid.copy(alpha = 0.6f))
-            .border(1.dp, c.sub.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
-            .padding(14.dp),
-    ) {
-        Text("独立子链 · 自研芯片", color = c.sub, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-        Spacer(Modifier.height(8.dp))
-        dedicated.forEach { d ->
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(7.dp).clip(CircleShape).background(c.sub.copy(alpha = 0.5f)))
-                Spacer(Modifier.width(8.dp))
-                Text(d.name, color = c.text, fontSize = 12.5.sp)
-                Spacer(Modifier.weight(1f))
-                Text(d.apk, color = c.sub, fontSize = 10.sp)
-            }
-        }
-    }
-}

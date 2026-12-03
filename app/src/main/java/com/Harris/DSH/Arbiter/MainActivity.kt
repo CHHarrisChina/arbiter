@@ -21,9 +21,15 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
@@ -42,6 +48,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -497,7 +505,12 @@ class MainActivity : ComponentActivity() {
             val scheme = if (isDark) darkColorScheme(primary = accent)
             else lightColorScheme(primary = accent)
             MiuixTheme(colors = scheme) {
-                CompositionLocalProvider(LocalThemeStyle provides themeStyle) {
+                // 动效规范跟着主题走：三套主题的时长/缓动/缩放/位移全不同，
+                // 子组件通过 currentMotion() 取，不再各自手写 tween(200, FastOutSlowIn)。
+                CompositionLocalProvider(
+                    LocalThemeStyle provides themeStyle,
+                    LocalMotion provides MotionSpecs.of(themeStyle),
+                ) {
                     AppRoot(
                         isDark = isDark,
                         themeMode = themeMode,
@@ -540,7 +553,22 @@ fun AppRoot(
     val backdrop = rememberLayerBackdrop()
     // 液态玻璃主题专用：Kyant0 独立采样层（与 Miuix 机制互不干扰）
     val kyantBackdrop = rememberKyantLayerBackdrop()
-    val c = themeColors(themeStyle, isDark)
+    // 主题切换时颜色平滑过渡：直接切会「闪」一下，三种材质完全不同时尤其明显。
+    // 用主题自己的长时长 + 进入缓动，让换肤像材质渐变而不是替换。
+    val targetColors = themeColors(themeStyle, isDark)
+    val colorSpec = tween<Color>(
+        durationMillis = if (animationsOn) currentMotion().longMs else 0,
+        easing = currentMotion().enterEasing,
+    )
+    val c = ArbColors(
+        isDark = targetColors.isDark,
+        text = animateColorAsState(targetColors.text, colorSpec, label = "c.text").value,
+        sub = animateColorAsState(targetColors.sub, colorSpec, label = "c.sub").value,
+        cardFallback = animateColorAsState(targetColors.cardFallback, colorSpec, label = "c.cf").value,
+        cardSolid = animateColorAsState(targetColors.cardSolid, colorSpec, label = "c.cs").value,
+        bg = animateColorAsState(targetColors.bg, colorSpec, label = "c.bg").value,
+        accent = animateColorAsState(targetColors.accent, colorSpec, label = "c.accent").value,
+    )
     val ctx = LocalContext.current
     // 壁纸解析：用户自定义 > 选中的内置 > 主题默认。
     // 液态玻璃主题默认配纹理壁纸（折射可见），并跟随深浅色。
@@ -624,10 +652,20 @@ fun AppRoot(
     // 特殊权限刷新中
     var permRefreshing by remember { mutableStateOf(false) }
     val effectiveProfile = remember(profile, rootGranted) {
+        // 关键：hasRoot 不能直接用 rootGranted。
+        // rootGranted 是「用户是否授权了 su」，不是「设备有没有 root」。
+        // 真实依据是 RootEvidence（读 prop + 已装管理器 + 内核模块），不依赖授权。
+        val ev = profile.rootEvidence
+        val realRoot = ev?.isRooted ?: rootGranted
         profile.copy(
-            hasRoot = rootGranted,
+            hasRoot = realRoot,
             rootManager = profile.managerName,
-            rootMode = detectRootMode(rootGranted, profile.kernel, profile.managerName),
+            rootMode = when {
+                ev == null -> detectRootMode(realRoot, profile.kernel, profile.managerName)
+                ev.privilege == RootEvidence.Privilege.Jailbreak -> RootMode.Jailbreak
+                ev.privilege == RootEvidence.Privilege.Permanent -> RootMode.Permanent
+                else -> RootMode.None
+            },
         )
     }
     LaunchedEffect(Unit) {
@@ -654,16 +692,28 @@ fun AppRoot(
            液态玻璃主题走 Kyant0 的采样层，其余走 Miuix。 */
         /* 背景层：渐变/壁纸，同时记录给玻璃采样。
            两套采样层都记录：卡片走 Kyant0，底栏与其它 Miuix 玻璃组件走 Miuix。 */
-        Canvas(
-            Modifier.fillMaxSize()
-                .kyantLayerBackdrop(kyantBackdrop)
-                .layerBackdrop(backdrop)
-        ) {
-            val wp = wallpaper
-            if (wp != null) {
-                drawWallpaperCover(wp, size.width, size.height)
-            } else {
-                drawAppBackground(themeStyle, isDark, size.width, size.height)
+        // 背景必须参与过渡：直接读 themeStyle 会瞬间跳变，
+        // 结果就是「卡片在渐变、背景硬切」，整体观感仍是硬切。
+        Crossfade(
+            targetState = themeStyle,
+            animationSpec = tween(
+                durationMillis = if (animationsOn) currentMotion().longMs else 0,
+                easing = currentMotion().enterEasing,
+            ),
+            label = "bgCrossfade",
+        ) { bgStyle ->
+            Canvas(
+                Modifier.fillMaxSize()
+                    .kyantLayerBackdrop(kyantBackdrop)
+                    .layerBackdrop(backdrop)
+            ) {
+                // 壁纸只在当前主题下有效（玻璃主题才有壁纸），过渡期间旧层仍需画自己的背景
+                val wp = if (bgStyle == themeStyle) wallpaper else null
+                if (wp != null) {
+                    drawWallpaperCover(wp, size.width, size.height)
+                } else {
+                    drawAppBackground(bgStyle, isDark, size.width, size.height)
+                }
             }
         }
 
@@ -673,32 +723,23 @@ fun AppRoot(
 
         /* 内容层：不避让任何系统栏/底栏，内容一直铺到屏幕底，底栏悬浮其上 */
         Box(Modifier.fillMaxSize()) {
+            // 三主题动效语言（极简/玻璃/纸张各自的时长与缓动）
+            val motion = currentMotion()
             AnimatedContent(
                 targetState = Triple(showKernelDetail, showSpecialPerm, showWallpaperPicker),
                 transitionSpec = {
                     if (!animationsOn) {
                         fadeIn(tween(1)) togetherWith fadeOut(tween(1))
                     } else if (targetState.first || targetState.second) {
-                        // 进入内核页：从按钮处放大 + 淡入（不属于底栏切页动效）
-                        (fadeIn(tween(220, easing = FastOutSlowInEasing)) +
-                            scaleIn(
-                                animationSpec = tween(300, easing = FastOutSlowInEasing),
-                                initialScale = 0.92f
-                            )).togetherWith(fadeOut(tween(140)))
+                        // 进入子页：按主题「浮入」（极简轻缩放 / 玻璃长位移 / 纸张抽出）
+                        motion.pageEnter() togetherWith motion.dialogExit()
                     } else {
-                        // 返回：首页淡入；内核页缩放淡出（ExitTransition 侧）
-                        fadeIn(tween(220, easing = FastOutSlowInEasing))
-                            .togetherWith(
-                                fadeOut(tween(160)) +
-                                    scaleOut(
-                                        animationSpec = tween(240, easing = FastOutSlowInEasing),
-                                        targetScale = 0.94f
-                                    )
-                            )
+                        // 返回首页
+                        motion.pageEnter() togetherWith motion.pageExit()
                     }
                 },
                 modifier = Modifier.fillMaxSize(),
-                label = "kernelPage"
+                label = "kernelPage",
             ) { (isKernel, isPerm, isWallpaper) ->
                 when {
                     isKernel -> KernelDetailPage(profile, backdrop, c) { showKernelDetail = false }
@@ -856,30 +897,36 @@ fun AppRoot(
         /* 提权方式选择器（流水线第一步：点「开始提权」→ 罗盘选链） */
         AnimatedVisibility(
             visible = showChainPicker,
-            enter = fadeIn(tween(200)) +
-                scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.92f),
-            exit = fadeOut(tween(150)) +
-                scaleOut(tween(200, easing = LinearEasing), targetScale = 0.94f),
+            // 走主题动效：极简 180ms/缩放.96、玻璃 480ms/缩放.90、纸张 300ms/不缩放
+            enter = currentMotion().dialogEnter(),
+            exit = currentMotion().dialogExit(),
         ) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .zIndex(10f)
-                    .background(Color.Black.copy(alpha = 0.55f))
+                    // 遮罩按主题区分浓度与底色（玻璃偏冷、纸张更透，露出"桌面"）
+                    .background(
+                        if (themeStyle == AppThemeStyle.LiquidGlass)
+                            Color(0xFF05080F).copy(alpha = 0.34f)
+                        else if (themeStyle == AppThemeStyle.Paper)
+                            Color.Black.copy(alpha = 0.30f)
+                        else
+                            Color.Black.copy(alpha = 0.42f)
+                    )
                     .clickable { showChainPicker = false },
                 contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .clip(RoundedCornerShape(26.dp))
-                        // 半透明玻璃卡：让底层壁纸透上来，节点才能有真实折射感
-                        .background(c.cardSolid.copy(alpha = if (isDark) 0.90f else 0.88f))
-                        .border(1.dp, Color.White.copy(alpha = if (isDark) 0.16f else 0.55f), RoundedCornerShape(26.dp))
-                        .clickable(enabled = true, onClick = {})
-                        .padding(horizontal = 14.dp, vertical = 16.dp)
+                // 面板材质交给 ThemeSurface：极简=Miuix 玻璃 / 玻璃=Kyant 真折射 / 纸张=纯色+阴影
+                ThemeSurface(
+                    themeStyle, backdrop, c, RoundedCornerShape(26.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 ) {
+                    Box(
+                        Modifier
+                            .clickable(enabled = true, onClick = {})
+                            .padding(horizontal = 14.dp, vertical = 16.dp)
+                    ) {
                     Column {
                         Row(
                             Modifier.fillMaxWidth(),
@@ -1008,6 +1055,7 @@ fun AppRoot(
                             },
                         )
                     }
+                    }
                 }
             }
         }
@@ -1016,6 +1064,7 @@ fun AppRoot(
         exploitFailReason?.let { reason ->
             ExploitFailDialog(
                 reason = reason,
+                backdrop = backdrop,
                 c = c,
                 onRetry = {
                     exploitFailReason = null
@@ -1126,6 +1175,7 @@ fun ArbButton(
     label: String,
     accent: Color,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -1133,15 +1183,22 @@ fun ArbButton(
     // 按压反馈走渲染层（graphicsLayer）：缩放不触发重组/布局，
     // spring 刚度高、响应快，120Hz 下每帧都能跟上手指。
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.965f else 1f,
+        targetValue = if (pressed && enabled) 0.965f else 1f,
         animationSpec = spring(dampingRatio = 0.55f, stiffness = 3000f),
         label = "arbButtonScale",
+    )
+    // 禁用态不做成"灰色死块"：保留品牌色但整体压暗，让用户知道它是"还没到时间"而非"坏了"
+    val btnAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.38f,
+        animationSpec = tween(220),
+        label = "arbButtonAlpha",
     )
     Box(
         modifier
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                alpha = btnAlpha
             }
             .clip(RoundedCornerShape(18.dp))
             .background(
@@ -1159,6 +1216,7 @@ fun ArbButton(
             .clickable(
                 interactionSource = interaction,
                 indication = null,
+                enabled = enabled,
                 onClick = onClick,
             )
             .padding(horizontal = 18.dp, vertical = 13.dp),
@@ -1170,11 +1228,18 @@ fun ArbButton(
 
 @Composable
 fun StateTag(state: ChainState, c: ArbColors) {
+    // 四色语义由用户明确定义，不得混用：
+    //   绿 可用 / 橙 未适配 / 红 不支持 / 灰 开发中
+    // 注意：Ready 不能用主题强调色——强调色在不同主题下是青绿/青蓝/橙，
+    // 会让「可用」在纸张主题里变成橙色，与「未适配」混淆。
+    val GREEN_OK = Color(0xFF34C759)
+    val GRAY_DEV = Color(0xFF8E8E93)
     val color = when (state) {
-        ChainState.Ready -> c.accent
-        ChainState.NotPorted -> WARN
-        ChainState.Fixed -> c.sub
-        ChainState.Unsupported -> RED
+        ChainState.Ready -> GREEN_OK
+        ChainState.NotPorted -> WARN          // 橙
+        ChainState.Fixed -> RED               // 红：已修复 = 不支持
+        ChainState.Unsupported -> RED         // 红
+        ChainState.InDevelopment -> GRAY_DEV  // 灰
     }
     Box(
         Modifier.clip(RoundedCornerShape(9.dp))
@@ -1209,7 +1274,18 @@ fun HomeTab(
     onRequestShizuku: () -> Unit = {},
     onCancelExploit: () -> Unit = {},
     onBackFromExploit: () -> Unit = {},
+  onOpenChainPicker: () -> Unit = {},
 ) {
+    // 设备预热门禁：未到硬门槛（8 分钟）禁止开始提权，避免点了之后内核 panic。
+    // 每秒刷新一次，倒计时才能走。
+    var warmup by remember { mutableStateOf(readWarmup()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            warmup = readWarmup()
+        }
+    }
+
     // 入场动画：整页元素依次淡入上浮，避免「啪」一下全出现
     var entered by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -1330,6 +1406,8 @@ fun HomeTab(
 
                 Spacer(Modifier.height(14.dp))
                 if (profile.hasRoot) {
+                    // 已提权：不能只剩一个静态提示，否则轮盘（查看提权链）就进不去了。
+                    // 保留一个入口按钮，用户仍能查看各链状态。
                     Box(
                         Modifier.fillMaxWidth().height(50.dp)
                             .clip(RoundedCornerShape(16.dp))
@@ -1345,7 +1423,17 @@ fun HomeTab(
                         )
                     }
                 } else {
-                    ArbButton("开始提权", c.accent, Modifier.fillMaxWidth().height(50.dp)) {
+                    /* 预热未达标时：卡片解释原因 + 倒计时环，按钮置灰但保留品牌色 */
+                    WarmupGateCard(warmup, c)
+                    if (!warmup.canStart || warmup.level == WarmupLevel.SuggestWait) {
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    ArbButton(
+                        label = if (warmup.canStart) "开始提权" else "还需预热 ${warmup.remainingText()}",
+                        accent = c.accent,
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                        enabled = warmup.canStart,
+                    ) {
                         onRequestRoot()
                     }
                 }
@@ -1374,18 +1462,47 @@ fun HomeTab(
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    CVE_METAS.forEachIndexed { i, meta ->
-                        if (i > 0) Divider(c)
-                        ChainRow(
-                            meta,
-                            profile.chainStates[meta.id] ?: ChainState.Unsupported,
-                            profile.chainNotes[meta.id] ?: "",
-                            c, onJump = null
+                    // 首页链列表的进场动画开关
+                    var revealHome by remember { mutableStateOf(false) }
+                    LaunchedEffect(Unit) { revealHome = true }
+                    // 提权页：完整展示（带状态、可跳转），与首页的轻量列表区分开
+                    // 首页轻量链列表：只列存在的链，不显示状态（状态在「提权」页看）
+                    val allChains = buildList {
+                        CVE_METAS.forEach { add(it.id.substringAfterLast("-") to it.title) }
+                        DEDICATED_METAS.forEach {
+                            add("XING-" + it.cve.substringAfterLast("-") to "玄戒 O1")
+                        }
+                    }
+                    allChains.forEachIndexed { i, (code, desc) ->
+                        val a by animateFloatAsState(
+                            if (revealHome) 1f else 0f,
+                            tween(currentMotion().mediumMs, delayMillis = i * 55, easing = currentMotion().enterEasing),
+                            label = "homeChainA$i",
                         )
+                        val dy by animateDpAsState(
+                            if (revealHome) 0.dp else 10.dp,
+                            tween(currentMotion().mediumMs, delayMillis = i * 55, easing = currentMotion().enterEasing),
+                            label = "homeChainD$i",
+                        )
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .graphicsLayer { alpha = a }
+                                .offset(y = dy)
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(5.dp).clip(CircleShape).background(c.accent.copy(alpha = 0.5f)))
+                            Spacer(Modifier.width(9.dp))
+                            Text(code, color = c.text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                            Spacer(Modifier.weight(1f))
+                            Text(
+                                desc, color = c.sub.copy(alpha = 0.75f), fontSize = 10.sp,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             } else {
-                // 提权中/完成：日志区（卡片风格，非终端黑背景）
                 ExploitLogCard(
                     logs = exploitLog,
                     c = c,
@@ -1398,35 +1515,53 @@ fun HomeTab(
     }
 }
 
-/** Hero 区两列信息格 */
 @Composable
-fun HeroTile(
-    title: String,
-    value: String,
-    ok: Boolean,
-    c: ArbColors,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (c.isDark) Color(0x14FFFFFF) else Color(0x0D1E3A5F))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
-    ) {
-        Text(title, color = c.sub, fontSize = 9.5.sp)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            value,
-            color = if (ok) c.accent else c.sub,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+fun WarmupGateCard(warmup: WarmupInfo, c: ArbColors) {
+    val blocked = !warmup.canStart
+    val tone = when (warmup.level) {
+        WarmupLevel.Ready -> c.accent
+        WarmupLevel.SuggestWait -> WARN
+        WarmupLevel.TooEarly -> RED
+        WarmupLevel.Unknown -> c.sub
     }
-}
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(tone.copy(alpha = 0.10f))
+            .border(1.dp, tone.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+                val mins = (warmup.remainingSec + 59) / 60
+                Text(
+                    if (blocked) "${mins}′" else "OK",
+                    color = tone,
+                    fontSize = if (blocked) 14.sp else 11.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
 
-/** 状态环：270° 弧，显示「就绪度」。
- * 用 Canvas 直接画弧，比方格更紧凑、更有仪表感。
- */
+            Spacer(Modifier.width(12.dp))
+
+            Column(Modifier.weight(1f)) {
+                Text(
+                    warmup.title,
+                    color = tone,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    warmup.detail,
+                    color = c.sub,
+                    fontSize = 11.sp,
+                    lineHeight = 15.sp,
+                )
+            }
+        }
+    }
+
 @Composable
 fun StatusRing(
     progress: Float,
@@ -1700,6 +1835,8 @@ fun RootModeBadge(mode: RootMode, c: ArbColors) {
         RootMode.Lkm -> c.accent
         RootMode.Gki -> c.accent
         RootMode.Apatch -> c.accent
+        RootMode.Jailbreak -> WARN
+        RootMode.Permanent -> c.accent
     }
     Box(
         Modifier
@@ -1715,6 +1852,8 @@ fun RootModeBadge(mode: RootMode, c: ArbColors) {
                 RootMode.Lkm -> "LKM"
                 RootMode.Gki -> "GKI 永久"
                 RootMode.Apatch -> "APatch"
+                RootMode.Jailbreak -> "已越狱"
+                RootMode.Permanent -> "已解锁"
             },
             color = color, fontSize = 10.sp, fontWeight = FontWeight.SemiBold
         )
@@ -1816,7 +1955,7 @@ fun ChainRow(
     Column(Modifier.fillMaxWidth().padding(vertical = 9.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(meta.id, color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (meta.id.startsWith("dedicated:")) meta.title else meta.id, color = c.text, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(3.dp))
                 Text("${meta.title} · ${meta.kernelRange}", color = c.sub, fontSize = 11.5.sp, fontFamily = KernelFont)
             }
@@ -1895,21 +2034,55 @@ fun ExploitTab(
 
         Spacer(Modifier.height(16.dp))
 
-        /* 通用漏洞链 */
+        /* 提权链概览（首页专用）：只列存在的链，不显示状态 —— 状态在「提权」页看。
+           这样首页信息更轻，两个页面也不重复。 */
         ArbCard(backdrop, c) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("通用漏洞链", color = c.sub, fontSize = 13.sp)
-                Text("${CVE_METAS.size} 条", color = c.accent, fontSize = 11.5.sp)
+            val motion = currentMotion()
+            var reveal by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { reveal = true }
+
+            // (主标识, 副说明)
+            val entries = buildList {
+                CVE_METAS.forEach { add(it.id.substringAfterLast("-") to it.title) }
+                DEDICATED_METAS.forEach {
+                    add("XING-" + it.cve.substringAfterLast("-") to "玄戒 O1")
+                }
             }
+
+            Text("提权链", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(4.dp))
+            Text("共 ${entries.size} 条 · 状态详见「提权」页", color = c.sub.copy(alpha = 0.6f), fontSize = 10.sp)
             Spacer(Modifier.height(10.dp))
-            CVE_METAS.forEachIndexed { i, meta ->
-                if (i > 0) Divider(c)
-                ChainRow(
-                    meta,
-                    profile.chainStates[meta.id] ?: ChainState.Unsupported,
-                    profile.chainNotes[meta.id] ?: "",
-                    c, onJump = onJumpImageTool
+
+            entries.forEachIndexed { i, (code, desc) ->
+                // 交错淡入 + 轻微上滑：首页比提权页更有呼吸感
+                val a by animateFloatAsState(
+                    if (reveal) 1f else 0f,
+                    tween(motion.mediumMs, delayMillis = i * 70, easing = motion.enterEasing),
+                    label = "chainA$i",
                 )
+                val dy by animateDpAsState(
+                    if (reveal) 0.dp else 12.dp,
+                    tween(motion.mediumMs, delayMillis = i * 70, easing = motion.enterEasing),
+                    label = "chainD$i",
+                )
+                Row(
+                    Modifier.fillMaxWidth()
+                        .graphicsLayer { alpha = a }
+                        .offset(y = dy)
+                        .padding(vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // 小圆点：用强调色但很淡，纯装饰
+                    Box(
+                        Modifier.size(6.dp).clip(CircleShape)
+                            .background(c.accent.copy(alpha = 0.55f))
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(code, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.weight(1f))
+                    Text(desc, color = c.sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
 
@@ -1925,8 +2098,18 @@ fun ManagerSection(backdrop: Backdrop, c: ArbColors) {
     val ctx = LocalContext.current
     // 枚举所有已安装应用很慢，异步跑
     var managers by remember { mutableStateOf<List<RootManager>>(emptyList()) }
+    // 能力分类：动态 / 静态 / 两者 / 动态缺 KO（XEC 那类）
+    var caps by remember {
+        mutableStateOf<Map<String, com.Harris.DSH.Arbiter.manager.ManagerScanner.Capability>>(emptyMap())
+    }
     LaunchedEffect(Unit) {
         managers = withContext(Dispatchers.IO) { ManagerDetector.detect(ctx) }
+        caps = withContext(Dispatchers.IO) {
+            runCatching {
+                com.Harris.DSH.Arbiter.manager.ManagerScanner(ctx).scan()
+                    .managers.associate { it.packageName to it.capability }
+            }.getOrDefault(emptyMap())
+        }
     }
     val installed = managers.map { it.packageName }.toSet()
     val notInstalled = STATIC_MANAGERS.entries.filter { it.key !in installed }
@@ -1950,7 +2133,7 @@ fun ManagerSection(backdrop: Backdrop, c: ArbColors) {
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     pair.forEach { m ->
-                        ManagerCard(m, c, Modifier.weight(1f))
+                        ManagerCard(m, c, caps[m.packageName], Modifier.weight(1f))
                     }
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
@@ -1978,7 +2161,7 @@ fun ManagerSection(backdrop: Backdrop, c: ArbColors) {
 
 /** 管理器卡片（2 列墙用） */
 @Composable
-fun ManagerCard(m: RootManager, c: ArbColors, modifier: Modifier = Modifier) {
+fun ManagerCard(m: RootManager, c: ArbColors, capability: com.Harris.DSH.Arbiter.manager.ManagerScanner.Capability? = null, modifier: Modifier = Modifier) {
     Column(
         modifier
             .clip(RoundedCornerShape(16.dp))
@@ -2011,6 +2194,27 @@ fun ManagerCard(m: RootManager, c: ArbColors, modifier: Modifier = Modifier) {
                     "v${m.version.ifBlank { "?" }}", color = c.sub, fontSize = 9.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
+                // 能力标签：动态 / 静态 / 两者 / 动态缺 KO
+                if (capability != null) {
+                    Spacer(Modifier.height(3.dp))
+                    val (tagColor, tagText) = when (capability) {
+                        com.Harris.DSH.Arbiter.manager.ManagerScanner.Capability.Both ->
+                            c.accent to "动态+静态"
+                        com.Harris.DSH.Arbiter.manager.ManagerScanner.Capability.DynamicOnly ->
+                            c.accent to "仅动态"
+                        com.Harris.DSH.Arbiter.manager.ManagerScanner.Capability.StaticOnly ->
+                            c.sub to "仅静态"
+                        com.Harris.DSH.Arbiter.manager.ManagerScanner.Capability.DynamicNoKo ->
+                            WARN to "动态缺 KO"
+                    }
+                    Box(
+                        Modifier.clip(RoundedCornerShape(6.dp))
+                            .background(tagColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(tagText, color = tagColor, fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -2620,8 +2824,11 @@ fun ImageToolContent(c: ArbColors) {
             Spacer(Modifier.height(8.dp))
             cur.fields.forEach { (k, v) ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-                    Text(k, color = c.sub, fontSize = 10.5.sp, modifier = Modifier.width(96.dp))
-                    Text(v, color = c.text, fontSize = 10.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, fontFamily = KernelFont)
+                    // 比例分配而非写死宽度：窄屏上长 key 不会把 value 挤成豆腐块
+                    Text(k, color = c.sub, fontSize = 10.5.sp,
+                        modifier = Modifier.weight(0.38f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(v, color = c.text, fontSize = 10.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                        fontFamily = KernelFont, modifier = Modifier.weight(0.62f))
                 }
             }
             if (cur.kernelVersion != null) {
@@ -2947,12 +3154,13 @@ fun ThemeModeRow(c: ArbColors, current: ThemeMode, onChange: (ThemeMode) -> Unit
 
 @Composable
 fun ThemeStyleRow(c: ArbColors, current: AppThemeStyle, onChange: (AppThemeStyle) -> Unit) {
+    val style = LocalThemeStyle.current
     Row(
         Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        AppThemeStyle.entries.forEach { style ->
-            val selected = style == current
+        AppThemeStyle.entries.forEach { style2 ->
+            val selected = style2 == current
             val bg by animateColorAsState(
                 targetValue = if (selected) c.accent.copy(alpha = 0.16f) else Color.Transparent,
                 animationSpec = tween(150),
@@ -2968,24 +3176,42 @@ fun ThemeStyleRow(c: ArbColors, current: AppThemeStyle, onChange: (AppThemeStyle
                 animationSpec = tween(150),
                 label = "styleFg",
             )
+            // 材质暗示：让同一个「选中」在三种主题下有不同质感
+            //   玻璃 → 内高光（选中项像一块被点亮的玻璃）
+            //   纸张 → 微阴影（选中项像贴在纸上的标签）
+            //   极简 → 保持扁平，只靠描边
+            val matMod = when (style) {
+                AppThemeStyle.LiquidGlass ->
+                    if (selected) Modifier.border(
+                        1.dp, Color.White.copy(alpha = if (c.isDark) 0.22f else 0.55f),
+                        RoundedCornerShape(14.dp)
+                    ) else Modifier
+                AppThemeStyle.Paper ->
+                    if (selected) Modifier.shadow(
+                        3.dp, RoundedCornerShape(14.dp),
+                        ambientColor = Color(0x22000000), spotColor = Color(0x33000000)
+                    ) else Modifier
+                AppThemeStyle.Minimal -> Modifier
+            }
             Column(
                 Modifier.weight(1f)
+                    .then(matMod)
                     .clip(RoundedCornerShape(14.dp))
                     .background(bg)
                     .border(1.dp, bd, RoundedCornerShape(14.dp))
-                    .clickable { onChange(style) }
+                    .clickable { onChange(style2) }
                     .padding(vertical = 11.dp, horizontal = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    style.label,
+                    style2.label,
                     color = fg,
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    style.desc,
+                    style2.desc,
                     color = c.sub.copy(alpha = 0.85f),
                     fontSize = 9.5.sp,
                     lineHeight = 12.sp,
@@ -3226,8 +3452,8 @@ fun WallpaperPickerPage(
                 Text("推荐浅色模式", color = c.sub.copy(alpha = 0.5f), fontSize = 9.5.sp)
             }
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                wallpapersByTone(WallpaperTone.Light).forEach { bw ->
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(wallpapersByTone(WallpaperTone.Light)) { bw ->
                     WallpaperCard(bw, c, selectedId == bw.id) {
                         onWallpaperChoice(WallpaperChoice.Builtin(bw.id))
                     }
@@ -3248,8 +3474,8 @@ fun WallpaperPickerPage(
                 Text("推荐深色模式", color = c.sub.copy(alpha = 0.5f), fontSize = 9.5.sp)
             }
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                wallpapersByTone(WallpaperTone.Dark).forEach { bw ->
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(wallpapersByTone(WallpaperTone.Dark)) { bw ->
                     WallpaperCard(bw, c, selectedId == bw.id) {
                         onWallpaperChoice(WallpaperChoice.Builtin(bw.id))
                     }
@@ -3354,8 +3580,6 @@ fun KernelDetailPage(
     val scope = rememberCoroutineScope()
     var bootInfo by remember { mutableStateOf<ImageInfo?>(null) }
     var bootLoading by remember { mutableStateOf(false) }
-    var jsonName by remember { mutableStateOf<String?>(null) }
-    var jsonPreview by remember { mutableStateOf<String?>(null) }
 
     val bootPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -3378,25 +3602,6 @@ fun KernelDetailPage(
         }
     }
 
-    val jsonPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val r = withContext(Dispatchers.IO) {
-                runCatching {
-                    val text = ctx.contentResolver.openInputStream(uri)?.use {
-                        it.bufferedReader().readText()
-                    } ?: ""
-                    (uri.lastPathSegment ?: "offset.json") to text
-                }.getOrNull()
-            }
-            if (r != null) {
-                jsonName = r.first
-                jsonPreview = r.second.take(800)
-            }
-        }
-    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -3427,6 +3632,29 @@ fun KernelDetailPage(
             KV("Android", profile.androidVersion, c)
             KV("架构", profile.arch, c)
             KV("安全补丁", profile.securityPatch.ifBlank { "未知" }, c)
+            Spacer(Modifier.height(10.dp))
+            Divider(c)
+            Spacer(Modifier.height(8.dp))
+            // 两层支持模型：KMI 级支持 ≠ 精确符号级适配
+            // 同一 KMI 下不同机型的精确符号不同（实测 6.12.58 都有两种内核）
+            val cov = remember(profile.kernel) {
+                com.Harris.DSH.Arbiter.manager.DeviceAssessment.coverage(
+                    release = profile.kernel,
+                    // 内置表是为 6.12.69 生成的；其余 release 需要用户导入 boot.img
+                    hasExactTable = profile.kernel.contains("6.12.69"),
+                    source = com.Harris.DSH.Arbiter.manager.DeviceAssessment.TableSource.Builtin,
+                )
+            }
+            KV("支持内核", "${cov.kmi}  ${if (cov.kmiSupported) "✅ 支持" else "❌ 不在影响范围"}", c)
+            KV(
+                "适配内核",
+                when {
+                    !cov.kmiSupported -> "—（本机不在支持范围）"
+                    cov.exactAdapted -> "✅ 已适配（${if (cov.exactSource == com.Harris.DSH.Arbiter.manager.DeviceAssessment.TableSource.Builtin) "内置表" else "自导入"}）"
+                    else -> "⚠️ 未适配 · 可导入 boot.img 生成"
+                },
+                c
+            )
         }
 
         Spacer(Modifier.height(16.dp))
@@ -3456,24 +3684,24 @@ fun KernelDetailPage(
 
         Spacer(Modifier.height(16.dp))
 
-        /* 本机内核解析（仅 boot.img / 偏移 JSON） */
+        /*
+         * 本机内核解析：只负责「boot.img / init_boot.img → 完整符号表」这一件事。
+         * 不再提供「导入偏移 JSON」——现在是全量符号表（十几万条），
+         * 用户不可能自己准备这种文件；表由本机解析生成或从表库下载，都走内部机制。
+         * 其他镜像格式（payload.bin 等）归终端页的「本地镜像解析」，与本卡片互不依赖。
+         */
         ArbCard(backdrop, c) {
             Text("本机内核解析", color = c.sub, fontSize = 13.sp)
             Spacer(Modifier.height(6.dp))
             Text(
-                "仅解析 boot.img / init_boot.img 与内核偏移 JSON；其他镜像格式请用终端页的「本地镜像解析」。",
+                "解析 boot.img / init_boot.img，生成该内核的完整符号表；其他镜像格式请用终端页的「本地镜像解析」。",
                 color = c.sub, fontSize = 10.5.sp, lineHeight = 15.sp
             )
             Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ArbButton(
-                    if (bootLoading) "解析中…" else "选择 boot.img",
-                    c.accent, Modifier.weight(1f)
-                ) { bootPicker.launch(arrayOf("*/*")) }
-                ArbButton("导入偏移 JSON", c.accent, Modifier.weight(1f)) {
-                    jsonPicker.launch(arrayOf("*/*"))
-                }
-            }
+            ArbButton(
+                if (bootLoading) "解析中…" else "选择 boot.img",
+                c.accent, Modifier.fillMaxWidth()
+            ) { bootPicker.launch(arrayOf("*/*")) }
             Spacer(Modifier.height(10.dp))
 
             val bi = bootInfo
@@ -3498,23 +3726,6 @@ fun KernelDetailPage(
                 Spacer(Modifier.height(10.dp))
             }
 
-            val jn = jsonName
-            if (jn != null) {
-                Divider(c)
-                Spacer(Modifier.height(8.dp))
-                Text("已导入偏移文件：$jn", color = c.accent, fontSize = 11.sp)
-                Spacer(Modifier.height(6.dp))
-                Box(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .background(if (c.isDark) Color(0x33000000) else Color(0x0D1E3A5F))
-                        .padding(10.dp)
-                ) {
-                    Text(
-                        jsonPreview ?: "", color = c.sub, fontSize = 9.5.sp,
-                        fontFamily = TerminalFont, lineHeight = 14.sp, maxLines = 14
-                    )
-                }
-            }
         }
     }
 }
@@ -3522,10 +3733,12 @@ fun KernelDetailPage(
 @Composable
 fun KV(label: String, value: String, c: ArbColors) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-        Text(label, color = c.sub, fontSize = 10.5.sp, modifier = Modifier.width(88.dp))
+        // 比例分配：88dp 写死在窄屏上会把 value 挤成一条缝
+        Text(label, color = c.sub, fontSize = 10.5.sp,
+            modifier = Modifier.weight(0.38f), maxLines = 2, overflow = TextOverflow.Ellipsis)
         Text(
             value, color = c.text, fontSize = 10.5.sp, fontFamily = KernelFont,
-            maxLines = 2, overflow = TextOverflow.Ellipsis
+            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(0.62f)
         )
     }
 }

@@ -12,10 +12,26 @@ import android.content.Context
 
 /** 漏洞可用状态（动态：读内核后判定） */
 enum class ChainState(val label: String) {
+    /** 绿：精确命中，可用。 */
     Ready("可用"),
+
+    /** 橙：漏洞在，缺精确内核表。 */
     NotPorted("未适配"),
+
+    /** 红：已被补丁修复。 */
     Fixed("不支持 · 已修复"),
+
+    /** 红：内核太老，漏洞代码不存在。 */
     Unsupported("不支持"),
+
+    /**
+     * 灰：链还没并入本工具。
+     *
+     * 与上面四种的区别：**它不是「这台设备不行」，而是「我们还没做完」**。
+     * 所以不给任何入口（不可跳镜像解析、不可选中提权），
+     * 颜色用灰而不是红色，避免用户误以为自己设备不支持。
+     */
+    InDevelopment("开发中"),
 }
 
 /**
@@ -34,6 +50,14 @@ data class CveMeta(
     val adapted: Boolean = false,
     /** 未适配但可用时，是否提供「跳转镜像解析」入口 */
     val canJump: Boolean,
+    /**
+     * 该链是否仍在开发中（尚未并入本工具）。
+     *
+     * 与 `adapted = false` 的区别：
+     *  - `adapted=false` + `inDevelopment=false` → 橙「未适配」（我们做完了但没这台设备的表）
+     *  - `inDevelopment=true`                    → 灰「开发中」（我们还没做完这条链）
+     */
+    val inDevelopment: Boolean = false,
 )
 
 /** CVE id → assets 里的链目录名 */
@@ -47,9 +71,9 @@ val CVE_METAS = listOf(
     // 98260：茶叶叶维护的开源链，本工具适配中
     CveMeta("CVE-2026-98260", "POSIX CPU timer UAF", "6.12 / 6.6",
         adapted = true, canJump = false),
-    // 99491：茶叶叶 wacom HID UAF 链，资产接入中
+    // 99491：茶叶叶 wacom HID UAF 链，尚未并入 → 显示「开发中」（灰）
     CveMeta("CVE-2026-99491", "wacom HID UAF", "6.6 / 6.12",
-        adapted = false, canJump = false),
+        adapted = false, canJump = false, inDevelopment = true),
 )
 
 /** 专用机型元数据（静态：APK 名 / 机型名 / 包名） */
@@ -57,9 +81,43 @@ data class DedicatedMeta(
     val apk: String,
     val name: String,
     val pkg: String,
+    /** 关联的 CVE（玄戒 O1 有 98260 和 99491 两条链）。 */
+    val cve: String = "",
+    /** 该链在本工具里的开发状态。 */
+    val state: ChainState = ChainState.InDevelopment,
+    /** 一句话说明。 */
+    val note: String = "",
 )
 
-val DEDICATED_METAS = listOf<DedicatedMeta>()
+/**
+ * 专用机型链（非通用链）。
+ *
+ * 玄戒 O1 是小米自研 SoC，符号布局不走 AOSP 惯例（`violin_links_v1/v2` 两套 layout），
+ * 所以**不能走通用镜像解析**——只能整包搬茶叶维护的链。
+ *
+ * 目前两条链（98260 / 99491）都在开发中：
+ *  - 不给「跳转镜像解析」入口
+ *  - 罗盘上显示为灰色「开发中」
+ *  - 主页与提权页的介绍里要能看到
+ */
+val DEDICATED_METAS = listOf(
+    DedicatedMeta(
+        apk = "xring-98260",
+        name = "玄戒 O1",
+        pkg = "",
+        cve = "CVE-2026-98260",
+        state = ChainState.InDevelopment,
+        note = "茶叶链移植中 · 自研 SoC 专用符号布局",
+    ),
+    DedicatedMeta(
+        apk = "xring-99491",
+        name = "玄戒 O1",
+        pkg = "",
+        cve = "CVE-2026-99491",
+        state = ChainState.InDevelopment,
+        note = "茶叶链移植中 · 尚未并入",
+    ),
+)
 
 /**
  * 内核支持表条目。
@@ -106,6 +164,12 @@ enum class RootMode(val label: String, val detail: String) {
     Lkm("LKM 注入", "内核正常 · LKM 注入（模块方式）"),
     Gki("GKI 永久", "内核正常 · GKI 内核（永久）"),
     Apatch("APatch", "内核正常 · APatch 补丁（永久）"),
+
+    /** 越狱：Bootloader 真实上锁，但提权态在跑。 */
+    Jailbreak("已越狱", "Bootloader 上锁 · 运行在越狱态"),
+
+    /** 永久：Bootloader 已解锁（含伪回锁情况）。 */
+    Permanent("已解锁", "Bootloader 已解锁 · 永久提权"),
 }
 
 /** 根据内核版本与管理器判定当前 root 模式。 */
@@ -141,6 +205,11 @@ data class DeviceProfile(
     val rootMode: RootMode = RootMode.None,
     /** 漏洞链动态状态：CVE id -> ChainState */
     val chainStates: Map<String, ChainState>,
+    /**
+     * 提权痕迹检测结果（不依赖 su 授权）。
+     * 用于主页显示「待提权 / 已越狱 / 已解锁」。
+     */
+    val rootEvidence: RootEvidence.Result? = null,
     /** 漏洞链动态备注：CVE id -> 说明文字 */
     val chainNotes: Map<String, String>,
     /** 专用机型匹配：APK 名 -> 是否匹配当前设备 */
@@ -196,6 +265,11 @@ object DeviceProbe {
         val managers = runCatching { ManagerDetector.detect(context) }.getOrDefault(emptyList())
         val primaryManager = managers.firstOrNull()
 
+        // 提权痕迹检测：不依赖 su 授权 / Shizuku。
+        // 之前 hasRoot 写死 false，导致「已提权但没授权」时仍显示「待提权」。
+        // 必须传 context：查已装管理器要走 PackageManager，不能用 pm 命令。
+        val rootEv = runCatching { RootEvidence.detect(context) }.getOrNull()
+
         return DeviceProfile(
             model = model,
             kernel = kernel,
@@ -205,11 +279,12 @@ object DeviceProbe {
             shizukuReady = runCatching { ShizukuExecutor.hasPermission() }.getOrDefault(false),
             managerInstalled = managers.isNotEmpty(),
             managerName = primaryManager?.label,
-            hasRoot = false,
+            hasRoot = rootEv?.isRooted ?: false,
             rootManager = primaryManager?.label,
             chainStates = states,
             chainNotes = notes,
             dedicatedMatches = probeDedicatedMatches(model),
+            rootEvidence = rootEv,
         )
     }
 
@@ -276,6 +351,11 @@ object DeviceProbe {
      * 5) 范围内 + 未适配                   -> NotPorted
      */
     private fun judge(meta: CveMeta, kernelStr: String, spl: String, ctx: Context): ChainState {
+        // 0. 链还没并入本工具 → 开发中（灰）。
+        //    优先级最高：不能因为「内核版本对得上」就误报成可用/未适配，
+        //    那样用户会以为自己设备有问题，实际是我们还没做完。
+        if (meta.inDevelopment) return ChainState.InDevelopment
+
         val kv = ver(kernelStr)
         // 1. 内核版本修复
         if (meta.fixedInKernel != null && kv != null) {
@@ -313,6 +393,7 @@ object DeviceProbe {
             ChainState.Unsupported -> "内核 ${kernel} 不在该漏洞支持范围（${meta.kernelRange}）"
             ChainState.Ready -> "已适配本机（$kernel），推荐使用"
             ChainState.NotPorted -> "内核 $kernel 在支持范围内可用，尚未适配本工具"
+            ChainState.InDevelopment -> "该链尚未并入本工具，正在开发中"
         }
 
     /** 专用机型匹配（占位：按机型名近似命中，接入后细化） */

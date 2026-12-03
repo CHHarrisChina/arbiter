@@ -2,9 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Shizuku 权限声明（ADB shell 通道） -->
+    <!-- Shizuku 闁哄鍟村鐑樼珶閻楀牊顫栭柨娑樻箯DB shell 闂侇偅宀告禍楣冩晬?-->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-    <!-- Shevery 原生 API 权限（新版权限命名空间，与 Shizuku 并存） -->
+    <!-- Shevery 闁告鍠撻弫?API 闁哄鍟村娲晬閸喐鐓€闁绘鐗婂鍫ユ⒔閹邦剚鍤掗柛姘Ф閳规牠姊绘潏鍓х濞?Shizuku 妤犵偠娉涢悺銊╂晬?-->
     <uses-permission android:name="com.hamondev.shevery.permission.PRIVILEGED_API" />
 
     <application android:label="Arbiter" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar">
@@ -14,7 +14,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Stellar binder 接入点 -->
+        <!-- Stellar binder 闁规亽鍎遍崣鍡涙倷?-->
         <provider
             android:name="roro.stellar.StellarProvider"
             android:authorities="${applicationId}.stellar"
@@ -27,12 +27,12 @@
             android:name="roro.stellar.permissions"
             android:value="stellar" />
 
-        <!-- Shizuku UserService（以 shell 身份执行） -->
+        <!-- Shizuku UserService闁挎稑鐗呮禍?shell 闂婎剦鍋傞崬銈夊箥瑜戦、鎴︽晬?-->
         <service
             android:name=".ShellUserService"
             android:exported="false" />
 
-        <!-- Shizuku binder 接入点（v13 API） -->
+        <!-- Shizuku binder 闁规亽鍎遍崣鍡涙倷閻у摜绀剉13 API闁?-->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
@@ -41,11 +41,11 @@
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <!-- Shevery 原生 API binder 接入点（connectFast / execFast）：
-             移除该 provider —— 它的 onCreate 会连接 Shevery 管理器，被 MIUI 自启动
-             拦截后反复重试，阻塞主线程导致启动灰屏 10 秒。
-             SheveryExecutor.hasPermission 用本地 checkSelfPermission，不依赖此 provider，
-             移除后 Shevery 通道降级（Shizuku + Stellar 仍可用）。 -->
+        <!-- Shevery 闁告鍠撻弫?API binder 闁规亽鍎遍崣鍡涙倷閻у摜绀刢onnectFast / execFast闁挎稑顧€缁?
+             缂佸顭峰▍搴ｆ嫚?provider 闁炽儲鏌￠埀?閻庣懓鍟板▓?onCreate 濞村吋淇虹换娑㈠箳?Shevery 缂佺媴绱曢幃濠囧闯椤帞绀夐悶?MIUI 闁煎浜滈幆搴ㄥ礉?
+             闁瑰嚖闄勯崺鍛村触鎼粹€冲唨濠㈣泛绉归崳鍝ユ嫚閺囶亞绀夐梻鍐嚙椤絾绋夐懡銈呮疇缂佸顑呴閬嶆嚊閺夋垶鍎欓柛鏂诲妿娴煎棛浠?10 缂佸甯囬埀?
+             SheveryExecutor.hasPermission 闁活潿鍔嶅﹢浼村捶?checkSelfPermission闁挎稑濂旂粭澶嬬瑹濠靛﹦顩慨?provider闁?
+             缂佸顭峰▍搴ㄥ触?Shevery 闂侇偅宀告禍楣冩⒔瀹ュ洭鐛撻柨娑樻汞hizuku + Stellar 濞寸姴绉磋ぐ鏌ユ偨椤帞绀嗛柕?-->
         <provider
             android:name="com.hamondev.shevery.api.SheveryProvider"
             android:authorities="${applicationId}.shevery"
@@ -54,4 +54,18 @@
             android:exported="true"
             tools:node="remove" />
     </application>
+    <!-- Android 11+ 必须声明才能查询其他应用，否则 getPackageInfo 一律抛异常。
+         提权检测依赖这里列出的包名。 -->
+    <queries>
+        <package android:name="me.weishu.kernelsu" />
+        <package android:name="com.sukisu.ultra" />
+        <package android:name="com.sukisu.nova" />
+        <package android:name="com.rifsxd.ksunext" />
+        <package android:name="io.milksu.manager" />
+        <package android:name="com.xecpro.kernel" />
+        <package android:name="com.sevenk.core" />
+        <package android:name="com.topjohnwu.magisk" />
+        <package android:name="me.bmax.apatch" />
+    </queries>
+
 </manifest>
