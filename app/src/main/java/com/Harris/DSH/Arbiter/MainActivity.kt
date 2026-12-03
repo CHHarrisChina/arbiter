@@ -2042,47 +2042,37 @@ fun ExploitTab(
             LaunchedEffect(Unit) { reveal = true }
 
             // (主标识, 副说明)
-            val entries = buildList {
-                CVE_METAS.forEach { add(it.id.substringAfterLast("-") to it.title) }
-                DEDICATED_METAS.forEach {
-                    add("XING-" + it.cve.substringAfterLast("-") to "玄戒 O1")
-                }
-            }
-
             Text("提权链", color = c.sub, fontSize = 13.sp)
             Spacer(Modifier.height(4.dp))
-            Text("共 ${entries.size} 条 · 状态详见「提权」页", color = c.sub.copy(alpha = 0.6f), fontSize = 10.sp)
+            Text("完整状态 · 未适配的链可跳转镜像解析", color = c.sub.copy(alpha = 0.6f), fontSize = 10.sp)
             Spacer(Modifier.height(10.dp))
 
-            entries.forEachIndexed { i, (code, desc) ->
-                // 交错淡入 + 轻微上滑：首页比提权页更有呼吸感
-                val a by animateFloatAsState(
-                    if (reveal) 1f else 0f,
-                    tween(motion.mediumMs, delayMillis = i * 70, easing = motion.enterEasing),
-                    label = "chainA$i",
+            // 提权页：完整列表（带状态标签、可跳转），与首页的轻量概览区分
+            CVE_METAS.forEachIndexed { i, meta ->
+                if (i > 0) Divider(c)
+                ChainRow(
+                    meta,
+                    profile.chainStates[meta.id] ?: ChainState.Unsupported,
+                    profile.chainNotes[meta.id] ?: "",
+                    c, onJump = onJumpImageTool,
                 )
-                val dy by animateDpAsState(
-                    if (reveal) 0.dp else 12.dp,
-                    tween(motion.mediumMs, delayMillis = i * 70, easing = motion.enterEasing),
-                    label = "chainD$i",
+            }
+            // 专用机型链：开发中，无跳转入口（自研 SoC 不走通用镜像解析）
+            DEDICATED_METAS.forEach { d ->
+                Divider(c)
+                ChainRow(
+                    CveMeta(
+                        id = "dedicated:${d.apk}",
+                        title = "XING-${d.cve.substringAfterLast('-')}",
+                        kernelRange = "自研 SoC",
+                        adapted = false,
+                        canJump = false,
+                        inDevelopment = true,
+                    ),
+                    d.state,
+                    "${d.name} · ${d.note}",
+                    c, onJump = null,
                 )
-                Row(
-                    Modifier.fillMaxWidth()
-                        .graphicsLayer { alpha = a }
-                        .offset(y = dy)
-                        .padding(vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    // 小圆点：用强调色但很淡，纯装饰
-                    Box(
-                        Modifier.size(6.dp).clip(CircleShape)
-                            .background(c.accent.copy(alpha = 0.55f))
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(code, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Spacer(Modifier.weight(1f))
-                    Text(desc, color = c.sub, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
             }
         }
 
