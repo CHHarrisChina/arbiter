@@ -1093,14 +1093,8 @@ fun AppRoot(
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ArbButton("知道了", c.sub, Modifier.weight(1f).height(44.dp)) {
+                    ArbButton("知道了", c.accent, Modifier.fillMaxWidth().height(44.dp)) {
                         pendingShizukuPrompt = false
-                    }
-                    ArbButton("去授权", c.accent, Modifier.weight(1f).height(44.dp)) {
-                        pendingShizukuPrompt = false
-                        (ctx as? android.app.Activity)?.let {
-                            ShizukuExecutor.requestPermission(it, SHIZUKU_PERM_REQUEST)
-                        }
                     }
                 }
             }
