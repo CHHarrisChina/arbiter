@@ -1441,9 +1441,8 @@ fun HomeTab(
                 } else {
                     /* 预热未达标时：卡片解释原因 + 倒计时环，按钮置灰但保留品牌色 */
                     WarmupGateCard(warmup, c)
-                    if (!warmup.canStart || warmup.level == WarmupLevel.SuggestWait) {
-                        Spacer(Modifier.height(10.dp))
-                    }
+                    // 无条件留间距：之前是条件性的，条件不满足时预热框会和按钮贴在一起
+                    Spacer(Modifier.height(12.dp))
                     ArbButton(
                         label = if (warmup.canStart) "开始提权" else "还需预热 ${warmup.remainingText()}",
                         accent = c.accent,
