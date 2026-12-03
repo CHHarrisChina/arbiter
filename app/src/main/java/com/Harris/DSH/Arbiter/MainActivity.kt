@@ -903,7 +903,10 @@ fun AppRoot(
                                     val picked = selectedChain
                                     when {
                                         !com.Harris.DSH.Arbiter.shell.ShellRouter.hasAny() ->
-                                            pendingShizukuPrompt = true
+                                            // 刚进软件直接点提权、还没授权无线调试 ——
+                                            // 这是用户最常撞的第一个坎。用失败弹窗说清
+                                            // 「缺什么 + 具体怎么补」，替代原来那句笼统的授权提示。
+                                            exploitFailReason = ExploitFailReason.NoChannel
 
                                         picked != null -> {
                                             executeMode = true
@@ -1256,7 +1259,7 @@ fun AppRoot(
                                         log("   清单见「内核识别」→ 精确内核表")
                                         exploiting = false
                                         exploitState = ExploitUiState.Idle
-                                        exploitFailReason = ExploitFailReason.PreflightFail
+                                        exploitFailReason = ExploitFailReason.NoTable
                                         return@launch
                                     }
                                     log("✅ 精确命中：${table.fileName}（${table.fieldCount} 字段）")
@@ -1270,7 +1273,7 @@ fun AppRoot(
                                             .unavailable.joinToString("；") { "${it.first}：${it.second}" }
                                         log("❌ 没有可用的无线调试通道：$why")
                                         exploitState = ExploitUiState.Idle
-                                        exploitFailReason = ExploitFailReason.PreflightFail
+                                        exploitFailReason = ExploitFailReason.NoChannel
                                         return@launch
                                     }
                                     log("✅ 通道就绪：${shell.label}")
@@ -1329,6 +1332,9 @@ fun AppRoot(
                                     // 交互模式下 late-load 由我们主动收尾，之后会 stop() 关会话，
                                     // 那会触发 onExit —— 不加这个标志会把结论重复算一遍。
                                     var soFinished = false
+                                    // SO 是否明确报了「未命中」（而不是 KO 加载失败）。
+                                    // 两者补救动作不同：未命中要重启后重试，KO 失败要换路线。
+                                    var soMiss = false
                                     // 动态路线：一旦看到 root shell 就绪，立刻把 late-load 喂进去。
                                     // SO 的 child 在 ROOT_CHILD_HOLD_PASS 之后 exec sh -i，
                                     // 此时 stdin 归我们接管；SO 一退出 root 就没了，所以必须抢在这个窗口。
@@ -1336,6 +1342,14 @@ fun AppRoot(
                                     val started = ExploitRunner.start(
                                         onLine = { line ->
                                             soLines++
+                                            // 识别 miss 类输出，用于把失败归到「未命中」而不是「KO 失败」
+                                            if (line.contains("BOOTID_WRITE_MISS") ||
+                                                line.contains("ATTEMPT_MISS") ||
+                                                line.contains("RESULT_FAIL") ||
+                                                line.contains("MISS_NOT_PROVEN")
+                                            ) {
+                                                soMiss = true
+                                            }
                                             exploitLog = exploitLog + line
                                             logWrite(line)
 
@@ -1503,11 +1517,23 @@ fun AppRoot(
                                                     }
 
                                                     else -> {
-                                                        exploitLog = exploitLog + "❌ KO 未加载（内核侧三项全未命中）"
-                                                        exploitLog = exploitLog + "   退出码 code=$code 仅供参考，判据是模块/su/ksu域"
                                                         exploiting = false
                                                         exploitState = ExploitUiState.Done
-                                                        exploitFailReason = ExploitFailReason.KoFail
+                                                        if (soMiss) {
+                                                            // SO 自己报了未命中 —— 这是时序竞争失败，
+                                                            // 不是 KO 问题。补救动作是重启后重试。
+                                                            exploitLog = exploitLog +
+                                                                "❌ 未命中：本轮时序竞争失败，B 未被挡住"
+                                                            exploitLog = exploitLog +
+                                                                "   切勿直接重试 —— 内核可能残留半改写的链表指针"
+                                                            exploitFailReason = ExploitFailReason.Miss
+                                                        } else {
+                                                            exploitLog = exploitLog +
+                                                                "❌ KO 未加载（内核侧三项全未命中）"
+                                                            exploitLog = exploitLog +
+                                                                "   退出码 code=$code 仅供参考，判据是模块/su/ksu域"
+                                                            exploitFailReason = ExploitFailReason.KoFail
+                                                        }
                                                     }
                                                 }
                                                 // 本次提权结束，落盘收尾
