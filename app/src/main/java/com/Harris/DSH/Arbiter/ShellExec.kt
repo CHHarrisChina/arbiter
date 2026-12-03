@@ -191,12 +191,18 @@ object ShizukuExecutor : ShellExecutor {
      */
     fun requestPermission(activity: android.app.Activity, requestCode: Int) {
         try {
-            if (!isBinderOnline() || hasPermission()) return
+            if (hasPermission()) return
+
+            // ⚠️ 顺序很重要：不能先判 isBinderOnline()。
+            // 未授权时 binder 本来就拿不到，先判会导致直接 return ——
+            // 用户点了「ADB」没有任何反应，正是这个原因。
             if (SheveryExecutor.isInstalled(activity.applicationContext)) {
                 activity.requestPermissions(arrayOf(SheveryExecutor.PERMISSION), requestCode)
-            } else {
-                Shizuku.requestPermission(requestCode)
+                return
             }
+
+            if (!isBinderOnline()) return
+            Shizuku.requestPermission(requestCode)
         } catch (_: Throwable) {
         }
     }
@@ -449,19 +455,23 @@ enum class TerminalMode(
 object TerminalModes {
     fun executorFor(mode: TerminalMode): ShellExecutor = when (mode) {
         TerminalMode.AppShell -> AppShellExecutor
-        TerminalMode.AdbShell -> ShizukuExecutor
+        // 一次性执行（日志视图用）：Stellar 的 exec 最直接，没有再退回 Shizuku
+        TerminalMode.AdbShell ->
+            if (runCatching { StellarExecutor.hasPermission() }.getOrDefault(false)) StellarExecutor
+            else ShizukuExecutor
         TerminalMode.Root -> RootExecutor
     }
 
     fun isAvailable(mode: TerminalMode, rootGranted: Boolean): Boolean = when (mode) {
         TerminalMode.AppShell -> true
-        TerminalMode.AdbShell -> runCatching { ShizukuExecutor.hasPermission() }.getOrDefault(false)
+        // 任意一家无线调试软件只要给到 uid 2000 就算可用（Stellar / Shevery / Shizuku）
+        TerminalMode.AdbShell -> com.Harris.DSH.Arbiter.shell.ShellRouter.hasAny()
         TerminalMode.Root -> rootGranted
     }
 
     fun unavailableReason(mode: TerminalMode, rootGranted: Boolean): String = when {
         isAvailable(mode, rootGranted) -> ""
-        mode == TerminalMode.AdbShell -> "需要 Shizuku 授权"
+        mode == TerminalMode.AdbShell -> "需要无线调试授权（Stellar / Shevery / Shizuku 任一家）"
         mode == TerminalMode.Root -> "需要 root 授权"
         else -> ""
     }

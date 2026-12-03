@@ -415,9 +415,15 @@ class MainActivity : ComponentActivity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == SHIZUKU_PERM_REQUEST) {
             ShizukuExecutor.invalidateCache()
+            // 授权状态变了，路由器必须重新探测，否则 ADB 模式按钮还是灰的
+            com.Harris.DSH.Arbiter.shell.ShellRouter.invalidate()
             if (ShizukuExecutor.hasPermission()) {
                 runCatching { ShizukuExecutor.bind(this) }
             }
+            // Shevery 授权后要重新拉一次 binder，否则 newProcess 仍然失败
+            Thread {
+                runCatching { com.hamondev.shevery.api.SheveryPrivilege.connectFast(this) }
+            }.start()
         }
     }
 
@@ -2422,22 +2428,23 @@ fun RealTerminal(
     }
 
     LaunchedEffect(mode, rootGranted) {
-        TerminalHolder.switchSession(mode) { bytes -> emulator.writeInput(bytes) }
+        val r = TerminalHolder.switchSession(mode) { bytes -> emulator.writeInput(bytes) }
 
-        if (!TerminalHolder.hasLiveSession()) {
-            val reason = when (mode) {
-                TerminalMode.AdbShell -> "ADB 会话启动失败（检查 Shizuku / Stellar 是否授权）"
-                TerminalMode.Root -> "root 会话启动失败（检查 su 授权）"
-                else -> "会话启动失败"
-            }
-            emulator.writeInput("\u001b[31m[$reason]\u001b[0m\r\n".toByteArray())
-        } else {
+        // 真的重建了会话才清屏；沿用旧会话时保留现场，否则切页回来历史会消失
+        if (!r.reused) emulator.writeInput("\u001b[2J\u001b[H".toByteArray())
+
+        if (r.ok) {
             val label = when (mode) {
                 TerminalMode.AppShell -> "SH"
                 TerminalMode.AdbShell -> "ADB (uid 2000)"
                 TerminalMode.Root -> "ROOT"
             }
-            emulator.writeInput("\u001b[36m[Arbiter] $label 会话就绪\u001b[0m\r\n".toByteArray())
+            emulator.writeInput(
+                "\u001b[36m[Arbiter] $label · ${r.provider} 就绪\u001b[0m\r\n".toByteArray()
+            )
+        } else {
+            // 精确说明哪一家、为什么不行，不再笼统提示「检查是否授权」
+            emulator.writeInput("\u001b[31m[启动失败] ${r.reason}\u001b[0m\r\n".toByteArray())
         }
     }
 
@@ -2474,6 +2481,46 @@ fun TerminalTab(
     var terminalView by remember { mutableStateOf(true) }
 
     LaunchedEffect(openImageTool) { if (openImageTool) onImageToolConsumed() }
+
+    /**
+     * 统一的命令入口。
+     *
+     * 真终端挂着会话时把命令**写进 PTY** —— 这才是多轮交互：
+     * `cd /data/local/tmp` 之后下一条命令还在那个目录，`export` 也真的生效。
+     *
+     * 只有日志视图、或者会话根本没起来时，才退回「一次性执行」。
+     * 之前这里无条件走 `executor.exec(cmd)`，每敲一条都开新进程，
+     * 所以 `cd` 无效、环境变量不保留，本质不是终端。
+     */
+    fun runCommand(cmd: String) {
+        val trimmed = cmd.trim()
+        if (trimmed.isEmpty()) return
+
+        history.remove(trimmed)
+        history.add(0, trimmed)
+        if (history.size > 50) history.removeAt(history.lastIndex)
+
+        if (terminalView && TerminalHolder.hasLiveSession()) {
+            // 注意用 \n 不是 \r：只有 Stellar 那条是真 PTY（有行规程，CR 会被转成 NL），
+            // 本地 sh 和 Shevery 都是 pipe，没有行规程 —— 写 \r 根本不触发行结束，
+            // 命令会一直堆在缓冲区里不执行。
+            TerminalHolder.write((trimmed + "\n").toByteArray())
+            return
+        }
+
+        if (running) return
+        val executor = TerminalModes.executorFor(mode)
+        logs += LogEntry("${executor.prompt} $trimmed", LogKind.Cmd)
+        running = true
+        scope.launch {
+            val out = withContext(Dispatchers.IO) { executor.exec(trimmed) }
+            out.lines().forEach { line ->
+                if (line.isNotBlank()) logs += LogEntry(line, classifyLine(line))
+            }
+            if (out.isBlank()) logs += LogEntry("(无输出)", LogKind.Info)
+            running = false
+        }
+    }
 
     Column(
         Modifier.fillMaxSize().statusBarsPadding()
@@ -2642,13 +2689,22 @@ fun TerminalTab(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val reason = TerminalModes.unavailableReason(mode, rootGranted)
+            val channelInfo = if (mode == TerminalMode.AdbShell) {
+                val p = com.Harris.DSH.Arbiter.shell.ShellRouter.probe()
+                if (p.available.isNotEmpty()) "通道：" + p.available.joinToString(" / ")
+                else p.unavailable.joinToString("；") { "${it.first} ${it.second}" }
+            } else ""
             Box(
                 Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
                     .background(if (reason.isEmpty()) c.accent else WARN)
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                if (reason.isEmpty()) mode.desc else "$reason · 点模式按钮授权",
+                when {
+                    reason.isNotEmpty() -> "$reason · 点模式按钮授权"
+                    channelInfo.isNotEmpty() -> channelInfo
+                    else -> mode.desc
+                },
                 color = if (reason.isEmpty()) c.sub else WARN,
                 fontSize = 10.sp,
                 maxLines = 2
@@ -2666,25 +2722,7 @@ fun TerminalTab(
                     Modifier.clip(RoundedCornerShape(9.dp))
                         .background(if (c.isDark) Color(0x14FFFFFF) else Color(0x0D1E3A5F))
                         .border(1.dp, c.sub.copy(alpha = 0.18f), RoundedCornerShape(9.dp))
-                        .clickable {
-                            input = cmd
-                            // 点击即运行
-                            val executor = TerminalModes.executorFor(mode)
-                            history.remove(cmd)
-                            history.add(0, cmd)
-                            if (history.size > 50) history.removeAt(history.lastIndex)
-                            logs += LogEntry("${executor.prompt} $cmd", LogKind.Cmd)
-                            running = true
-                            scope.launch {
-                                val out = withContext(Dispatchers.IO) { executor.exec(cmd) }
-                                out.lines().forEach { line ->
-                                    if (line.isNotBlank()) logs += LogEntry(line, classifyLine(line))
-                                }
-                                if (out.isBlank()) logs += LogEntry("(无输出)", LogKind.Info)
-                                running = false
-                                input = ""
-                            }
-                        }
+                        .clickable { runCommand(cmd) }
                         .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
                     Text(
@@ -2736,6 +2774,22 @@ fun TerminalTab(
             }
         }
 
+        /* 终端控制键：只有在真终端视图下才有意义 */
+        if (terminalView) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                TerminalKey(c, "^C") { TerminalHolder.write(byteArrayOf(0x03)) }
+                TerminalKey(c, "Tab") { TerminalHolder.write(byteArrayOf(0x09)) }
+                TerminalKey(c, "↑") { TerminalHolder.write(byteArrayOf(0x1B, 0x5B, 0x41)) }
+                TerminalKey(c, "↓") { TerminalHolder.write(byteArrayOf(0x1B, 0x5B, 0x42)) }
+                TerminalKey(c, "Ctrl+D") { TerminalHolder.write(byteArrayOf(0x04)) }
+                TerminalKey(c, "清屏") { TerminalHolder.write("\u001b[2J\u001b[H".toByteArray()) }
+            }
+        }
+
         /* 输入区 */
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -2746,30 +2800,33 @@ fun TerminalTab(
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                BasicTextFieldCmd(input = input, onInput = { input = it }, c = c, rootGranted = rootGranted)
+                BasicTextFieldCmd(
+                    input = input,
+                    onInput = { input = it },
+                    c = c,
+                    rootGranted = rootGranted,
+                    onSend = {
+                        if (input.isNotBlank()) {
+                            val cmd = input
+                            input = ""
+                            runCommand(cmd)
+                        }
+                    },
+                )
             }
             Spacer(Modifier.width(8.dp))
-            ArbButton(if (running) "…" else "运行", c.accent) {
-                if (!running && input.isNotBlank()) {
-                    val cmd = input.trim()
+            ArbButton(
+                when {
+                    running -> "…"
+                    terminalView -> "发送"
+                    else -> "运行"
+                },
+                c.accent,
+            ) {
+                if (input.isNotBlank()) {
+                    val cmd = input
                     input = ""
-                    val executor = TerminalModes.executorFor(mode)
-                    // 记历史（去重 + 限制 50 条）
-                    history.remove(cmd)
-                    history.add(0, cmd)
-                    if (history.size > 50) history.removeAt(history.lastIndex)
-                    logs += LogEntry("${executor.prompt} $cmd", LogKind.Cmd)
-                    running = true
-                    scope.launch {
-                        val out = withContext(Dispatchers.IO) { executor.exec(cmd) }
-                        out.lines().forEach { line ->
-                            if (line.isNotBlank()) {
-                                logs += LogEntry(line, classifyLine(line))
-                            }
-                        }
-                        if (out.isBlank()) logs += LogEntry("(无输出)", LogKind.Info)
-                        running = false
-                    }
+                    runCommand(cmd)
                 }
             }
         }
@@ -2812,18 +2869,51 @@ fun TerminalTab(
     }
 }
 
+/**
+ * 终端专用按键。
+ *
+ * 这些不是锦上添花 —— 真终端里没有 ^C 就没法中断卡死的命令，
+ * 没有 Tab 就补全不了路径，没有方向键就翻不了历史。
+ */
 @Composable
-fun BasicTextFieldCmd(input: String, onInput: (String) -> Unit, c: ArbColors, rootGranted: Boolean = false) {
+fun TerminalKey(c: ArbColors, label: String, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(9.dp))
+            .background(if (c.isDark) Color(0x1AFFFFFF) else Color(0x0F1E3A5F))
+            .border(1.dp, c.sub.copy(alpha = 0.22f), RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
+    ) {
+        Text(label, color = c.text, fontSize = 10.sp, fontFamily = TerminalFont)
+    }
+}
+
+@Composable
+fun BasicTextFieldCmd(
+    input: String,
+    onInput: (String) -> Unit,
+    c: ArbColors,
+    rootGranted: Boolean = false,
+    onSend: () -> Unit = {},
+) {
     androidx.compose.foundation.text.BasicTextField(
         value = input,
         onValueChange = onInput,
+        singleLine = true,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            imeAction = androidx.compose.ui.text.input.ImeAction.Send
+        ),
+        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { onSend() }),
         textStyle = androidx.compose.ui.text.TextStyle(
             color = c.text, fontSize = 12.5.sp,
             fontFamily = TerminalFont
         ),
         decorationBox = { inner ->
             if (input.isEmpty()) {
-                Text(if (rootGranted) "输入 root 命令…" else "输入命令…（当前 shell）", color = c.sub, fontSize = 12.5.sp)
+                Text(
+                    if (rootGranted) "输入 root 命令…" else "输入命令…",
+                    color = c.sub, fontSize = 12.5.sp
+                )
             }
             inner()
         },

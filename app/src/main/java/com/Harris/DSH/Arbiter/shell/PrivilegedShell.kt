@@ -47,8 +47,13 @@ interface PrivilegedShell {
         val input: InputStream,
         /** 子进程的输入（终端要写它）。 */
         val output: OutputStream,
-        /** 进程结束时回调退出码。 */
-        val onExit: (Int) -> Unit,
+        /**
+         * 阻塞等待进程结束并返回退出码。
+         *
+         * 由读线程在 [input] 读到 EOF 之后调用（此时进程已退出或即将退出）。
+         * 推送式实现（Shizuku）在这里等它自己的退出回调。
+         */
+        val awaitExit: () -> Int,
         /** 主动结束进程。 */
         val close: () -> Unit,
         /** 调整终端尺寸（PTY 专用；非 PTY 实现为空操作）。 */
@@ -70,11 +75,36 @@ object ShellRouter {
     private val candidates: List<PrivilegedShell>
         get() = listOf(StellarShell, SheveryShell, ShizukuShell)
 
+    /**
+     * 探测结果缓存。
+     *
+     * `isAvailable()` 要跨进程 ping binder，而模式按钮的可用性是 Compose 每帧重算的，
+     * 不缓存会导致界面卡顿（每次重组 3 次 binder 往返）。
+     */
+    private const val CACHE_MS = 800L
+    @Volatile private var cachedAt = 0L
+    @Volatile private var cached: List<PrivilegedShell> = emptyList()
+
     /** 当前可用的 shell（按优先级）。 */
-    fun available(): List<PrivilegedShell> = candidates.filter { runCatching { it.isAvailable() }.getOrDefault(false) }
+    fun available(): List<PrivilegedShell> {
+        val now = System.currentTimeMillis()
+        if (now - cachedAt < CACHE_MS) return cached
+        val fresh = candidates.filter { runCatching { it.isAvailable() }.getOrDefault(false) }
+        cached = fresh
+        cachedAt = now
+        return fresh
+    }
+
+    /** 有没有任一家可用（ADB 模式按钮亮不亮就看它）。 */
+    fun hasAny(): Boolean = available().isNotEmpty()
 
     /** 选中的那一个，没有则 null。 */
     fun pick(): PrivilegedShell? = available().firstOrNull()
+
+    /** 授权状态变了（用户刚点了授权）之后强制重探。 */
+    fun invalidate() {
+        cachedAt = 0L
+    }
 
     /** 一次探测的完整结果，供 UI 展示「为什么某某不可用」。 */
     data class Probe(
@@ -83,14 +113,16 @@ object ShellRouter {
         val unavailable: List<Pair<String, String>>,
     )
 
+    /**
+     * 一次探测的完整结果，供 UI 展示「现在走的是谁 / 别人为什么不行」。
+     *
+     * 复用 [available] 的缓存结果，不再额外 ping —— 界面上每次重组都调它，
+     * 3 家各自一次 binder 往返会把 UI 拖卡。
+     */
     fun probe(): Probe {
-        val ok = mutableListOf<String>()
-        val bad = mutableListOf<Pair<String, String>>()
-        for (s in candidates) {
-            val a = runCatching { s.isAvailable() }.getOrDefault(false)
-            if (a) ok += s.label else bad += s.label to reason(s)
-        }
-        return Probe(pick(), ok, bad)
+        val ok = available()
+        val bad = candidates.filter { it !in ok }.map { it.label to reason(it) }
+        return Probe(ok.firstOrNull(), ok.map { it.label }, bad)
     }
 
     private fun reason(s: PrivilegedShell): String = when (s) {
