@@ -425,6 +425,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 初始化 Shizuku 执行器（懒绑定需要 applicationContext）
         runCatching { ShizukuExecutor.init(this) }
+        // 首次启动：把 assets 里的基线偏移表铺到 files/chains/<CVE>/<platform>/
+        // 之后新增表只需丢文件进目录，UI 自动扫描显示，不用改代码
+        Thread {
+            runCatching {
+                com.Harris.DSH.Arbiter.chainrunner.KernelTableStore.seedFromAssets(this)
+            }
+        }.start()
         // 初始化 Shevery 官方 API：binder 拉取放到后台线程——
         // 没授权时 Shevery binder 可能半死，主线程调用 connectFast 会阻塞导致灰屏。
         Thread {
@@ -3670,28 +3677,69 @@ fun KernelDetailPage(
 
         Spacer(Modifier.height(16.dp))
 
-        /* 默认支持内核（抽屉） */
-        CollapsibleCard(
-            backdrop = backdrop, c = c,
-            title = "默认支持内核",
-            subtitle = "${SUPPORTED_KERNELS.size} 条 · 点击展开",
-            initiallyExpanded = false
-        ) {
-            SUPPORTED_KERNELS.forEachIndexed { i, k ->
-                if (i > 0) Divider(c)
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(k.family, color = c.text, fontSize = 13.sp, fontFamily = KernelFont)
-                    Spacer(Modifier.weight(1f))
+        /* 精确内核表（按漏洞 × 平台分组）
+           动态扫描 files/chains/<CVE>/<platform>/ 下的 .conf，
+           新增表只需丢文件进目录，UI 自动出现，不用改代码。 */
+        val tableGroups = remember(profile.kernel) {
+            runCatching {
+                com.Harris.DSH.Arbiter.chainrunner.KernelTableStore.listAll(ctx)
+            }.getOrDefault(emptyMap())
+        }
+        tableGroups.forEach { (key, tables) ->
+            val (cve, platform) = key
+            CollapsibleCard(
+                backdrop = backdrop, c = c,
+                title = "$cve · $platform",
+                subtitle = if (tables.isEmpty()) "无表 · 可导入 boot.img 生成"
+                else "${tables.size} 张 · ${tables.count { it.release == profile.kernel }} 匹配本机",
+                initiallyExpanded = tables.any { it.release == profile.kernel },
+            ) {
+                if (tables.isEmpty()) {
                     Text(
-                        k.note, color = c.sub, fontSize = 10.5.sp,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                        "该目录为空。可用下方「内核镜像解析」导入 boot.img 生成，"
+                            + "或直接把 .conf 放进 files/chains/$cve/$platform/",
+                        color = c.sub, fontSize = 10.5.sp, lineHeight = 15.sp,
                     )
+                } else {
+                    tables.forEachIndexed { i, t ->
+                        if (i > 0) Divider(c)
+                        val exact = t.release.isNotEmpty() && t.release == profile.kernel
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    t.release.ifBlank { t.fileName },
+                                    color = if (exact) c.accent else c.text,
+                                    fontSize = 11.5.sp, fontFamily = KernelFont,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    "${t.fieldCount} 字段 · ${t.sizeBytes / 1024} KB"
+                                        + if (t.isBuiltin) " · 内置" else "",
+                                    color = c.sub.copy(alpha = 0.7f), fontSize = 9.sp,
+                                )
+                            }
+                            if (exact) {
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    Modifier.clip(RoundedCornerShape(7.dp))
+                                        .background(c.accent.copy(alpha = 0.15f))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                                ) {
+                                    Text("本机", color = c.accent, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            Spacer(Modifier.height(12.dp))
         }
+
+        Spacer(Modifier.height(4.dp))
 
         Spacer(Modifier.height(16.dp))
 
