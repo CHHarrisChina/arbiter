@@ -1194,48 +1194,39 @@ fun AppRoot(
                                         ).format(java.util.Date())
                                         java.io.File(dir, "exploit-$ts.log")
                                     }.getOrNull()
-                                    val logWriter = logFile?.let { f ->
-                                        runCatching { f.bufferedWriter() }.getOrNull()
+                                    val logStream = logFile?.let { f ->
+                                        runCatching { java.io.FileOutputStream(f, false) }.getOrNull()
                                     }
-                                    runCatching {
-                                        logWriter?.apply {
-                                            write("# Arbiter 提权日志")
-                                            newLine()
-                                            write("# 时间：${java.util.Date()}")
-                                            newLine()
-                                            write("# 链：${meta.id}")
-                                            newLine()
-                                            write("# 内核：${effectiveProfile.kernel}")
-                                            newLine()
-                                            write(
-                                                "# 通道：${com.Harris.DSH.Arbiter.shell.ShellRouter.pick()?.label ?: "无"}" +
-                                                    " · 路线：${if (execDynamic) "动态 late-load" else "静态 finit_module"}" +
-                                                    " · 管理器：${execManager ?: "未指定"}"
-                                            )
-                                            newLine()
-                                            write("# " + "-".repeat(50))
-                                            newLine()
-                                            flush()
+
+                                    // 必须 fd.sync()，不能用 bufferedWriter()+flush()。
+                                    // flush() 只把 Java 缓冲推给 OS page cache，而内核 panic 重启时
+                                    // page cache 里的脏页全部丢弃 —— 实测日志文件变成 5452 字节的全 0x00，
+                                    // 现场一个字节都没留下，等于白跑一轮。sync() 才真正落盘。
+                                    val logWrite: (String) -> Unit = write@{ s ->
+                                        val st = logStream ?: return@write
+                                        runCatching {
+                                            st.write((s + "\n").toByteArray(Charsets.UTF_8))
+                                            st.flush()
+                                            st.fd.sync()
                                         }
                                     }
 
+                                    logWrite("# Arbiter 提权日志")
+                                    logWrite("# 时间：${java.util.Date()}")
+                                    logWrite("# 链：${meta.id}")
+                                    logWrite("# 内核：${effectiveProfile.kernel}")
+                                    logWrite(
+                                        "# 通道：${com.Harris.DSH.Arbiter.shell.ShellRouter.pick()?.label ?: "无"}" +
+                                            " · 路线：${if (execDynamic) "动态 late-load" else "静态 finit_module"}" +
+                                            " · 管理器：${execManager ?: "未指定"}"
+                                    )
+                                    logWrite("# " + "-".repeat(50))
+
                                     val log = { s: String ->
                                         exploitLog = exploitLog + s
-                                        runCatching {
-                                            logWriter?.apply {
-                                                write(s)
-                                                newLine()
-                                                flush()
-                                            }
-                                        }
+                                        logWrite(s)
                                     }
-                                    if (logFile != null) {
-                                        runCatching {
-                                            logWriter?.write("# 日志文件：${logFile.absolutePath}")
-                                            logWriter?.newLine()
-                                            logWriter?.flush()
-                                        }
-                                    }
+                                    if (logFile != null) logWrite("# 日志文件：${logFile.absolutePath}")
 
                                     // ---- 1. 精确挑表（全等匹配，不用前缀）----
                                     val isDedicated = meta.id.startsWith("dedicated:")
@@ -1330,13 +1321,7 @@ fun AppRoot(
                                         onLine = { line ->
                                             soLines++
                                             exploitLog = exploitLog + line
-                                            runCatching {
-                                                logWriter?.apply {
-                                                    write(line)
-                                                    newLine()
-                                                    flush()
-                                                }
-                                            }
+                                            logWrite(line)
 
                                             // shell 提示符出现 = sh -i 已接管 stdin
                                             if (execDynamic && !lateLoadSent &&
@@ -1376,11 +1361,7 @@ fun AppRoot(
                                                     if (check.ready) {
                                                         exploitLog = exploitLog +
                                                             "→ 提取 ksud 并执行 late-load…"
-                                                        runCatching {
-                                                            logWriter?.write("→ late-load 开始")
-                                                            logWriter?.newLine()
-                                                            logWriter?.flush()
-                                                        }
+                                                        logWrite("→ late-load 开始")
                                                         // 必须延迟：这两行是 printf 出来的，
                                                         // 此刻 child 还没执行到 execl("/system/bin/sh")，
                                                         // stdin 暂无读者。等它真正变成 sh 再喂命令。
@@ -1414,13 +1395,8 @@ fun AppRoot(
                                                     exploiting = false
                                                     exploitState = ExploitUiState.Done
                                                     exploitFailReason = ExploitFailReason.ExploitFail
-                                                    runCatching {
-                                                        logWriter?.write("# 结论：命令未执行 code=-1")
-                                                        logWriter?.newLine()
-                                                        logWriter?.write("# " + "-".repeat(50))
-                                                        logWriter?.newLine()
-                                                        logWriter?.close()
-                                                    }
+                                                    logWrite("# 结论：命令未执行 code=-1")
+                                                    logWrite("# " + "-".repeat(50))
                                                     return@launch
                                                 }
 
@@ -1461,13 +1437,8 @@ fun AppRoot(
                                                     }
                                                 }
                                                 // 本次提权结束，落盘收尾
-                                                runCatching {
-                                                    logWriter?.write("# " + "-".repeat(50))
-                                                    logWriter?.newLine()
-                                                    logWriter?.write("# 结束 code=$code")
-                                                    logWriter?.newLine()
-                                                    logWriter?.close()
-                                                }
+                                                logWrite("# " + "-".repeat(50))
+                                                logWrite("# 结束 code=$code")
                                             }
                                         },
                                     )
