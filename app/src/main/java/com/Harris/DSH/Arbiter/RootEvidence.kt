@@ -5,70 +5,44 @@ import java.io.File
 /**
  * 提权痕迹检测 —— 不依赖 su 授权，也不依赖 Shizuku。
  *
- * ## 要解决的问题
- *
- * 原来 `hasRoot` 是写死的 `false`，所以「设备已经提权、但用户没授权无线调试/root」时
- * 界面仍显示「待提权」——与实际情况完全不符。
- *
  * ## 判定模型（用户明确定义）
  *
  * ```
- * Bootloader 上锁 + 内核正在跑提权态  → 越狱（jailbreak）
- * Bootloader 已解锁 + 内核正在跑提权态 → 永久（permanent，显示「已解锁」）
- * 无提权痕迹                          → 待提权
+ * Bootloader 真实上锁 + 内核在跑提权态  → 越狱（jailbreak）
+ * Bootloader 已解锁   + 内核在跑提权态  → 永久（permanent，显示「已解锁」）
+ * Bootloader 显示上锁但实际解锁过       → 伪回锁，归为「永久」
+ * 无当前提权证据                        → 待提权
  * ```
  *
- * ## 为什么「上锁 + 有提权痕迹」= 越狱
+ * ## 证据强度（这是最容易搞错的地方）
  *
- * 正常上锁设备不可能加载第三方内核模块（KernelSU/Magisk），
- * 一旦出现这种组合，只能是用了某种越狱手段绕过了锁。
+ * | 强度 | 来源 | 含义 |
+ * |---|---|---|
+ * | **强** | `/proc/modules` 有 ksu / `su` 可执行 | **当前确实在 root 态** |
+ * | **弱** | 只是装了管理器 App | 只说明装过工具，重启后 root 可能已没了 |
  *
- * ## 伪回锁（用户提到的难点）
+ * ⚠️ 用户实测踩过这个坑：刷掉临时 root 后，管理器还装着，
+ * 结果 App 仍报「已越狱」。所以**判定必须只看强证据**。
  *
- * 常见手法：
- *  - Magisk/KSU 模块用 `resetprop` 把 `ro.boot.flash.locked` 改回 `1`
- *  - 直接改 `ro.boot.verifiedbootstate` 伪装成 `green`
- *  - 改 `ro.boot.warranty_bit`
+ * ## 伪回锁
  *
- * 对策：**不信单一 prop，做交叉验证**。
- *  - `ro.boot.*` 是 bootloader 传给内核的，被改过往往和「其它痕迹」矛盾
- *  - 检查 `ro.debuggable`、`init.svc.*`、模块痕迹
- *  - 上锁却开着 `ro.debuggable=1` → 高度可疑
+ * 常见手法：解锁后用模块/改 bootloader 让 `ro.boot.flash.locked` 回到 1。
+ * 判据：prop 说上锁 **但** 内核里有内建 KSU（说明内核被刷过，必然解锁过）。
  */
 object RootEvidence {
 
-    /** Bootloader 状态。 */
-    enum class Bootloader {
-        /** 检测不到（信息不足）。 */
-        Unknown,
-        /** 确实上锁。 */
-        Locked,
-        /** 已解锁。 */
-        Unlocked,
-        /** 伪回锁：prop 声称上锁，但存在矛盾痕迹。 */
-        Spoofed,
-    }
-
-    /** 提权状态。 */
-    enum class Privilege {
-        /** 无提权痕迹。 */
-        NotRooted,
-        /** 越狱：BL 上锁但提权态在跑。 */
-        Jailbreak,
-        /** 永久：BL 已解锁且提权态在跑。 */
-        Permanent,
-    }
+    enum class Bootloader { Unknown, Locked, Unlocked, Spoofed }
+    enum class Privilege { NotRooted, Jailbreak, Permanent }
 
     data class Result(
         val bootloader: Bootloader,
         val privilege: Privilege,
-        /** 判定依据（UI 可展示，便于用户核对）。 */
         val evidence: List<String>,
+        /** 是否只是装了管理器但当前没 root。 */
+        val managerOnly: Boolean = false,
     ) {
-        /** 是否已提权（越狱或永久都算）。 */
         val isRooted: Boolean get() = privilege != Privilege.NotRooted
 
-        /** 给主页状态用的短标签。 */
         val label: String
             get() = when (privilege) {
                 Privilege.NotRooted -> "待提权"
@@ -76,30 +50,23 @@ object RootEvidence {
                 Privilege.Permanent -> "已解锁"
             }
 
-        /** 详细说明。 */
         val detail: String
             get() = when (privilege) {
-                Privilege.NotRooted -> "内核正常 · 尚未获取 root"
+                Privilege.NotRooted ->
+                    if (managerOnly) "已装管理器 · 当前未提权（重启后可能需要重新提权）"
+                    else "内核正常 · 尚未获取 root"
                 Privilege.Jailbreak -> "Bootloader 上锁 · 运行在越狱态"
                 Privilege.Permanent -> "Bootloader 已解锁 · 永久提权"
             }
     }
 
-    /**
-     * 执行检测。
-     *
-     * 全部使用 App 权限可读的信号，**不需要 root、不需要 Shizuku**。
-     *
-     * ⚠️ 不能用 `pm path` 查包——那是 shell 命令，App 进程执行会被拒。
-     * 必须走 [android.content.pm.PackageManager]。
-     */
     fun detect(context: android.content.Context? = null): Result {
         val ev = mutableListOf<String>()
 
         // ---- 1. bootloader 相关 prop ----
-        val flashLocked = prop("ro.boot.flash.locked")      // 1=锁 0=解锁
-        val vbState = prop("ro.boot.verifiedbootstate")     // green/yellow/orange
-        val warranty = prop("ro.boot.warranty_bit")         // 小米：0=未失效 1=已失效
+        val flashLocked = prop("ro.boot.flash.locked")
+        val vbState = prop("ro.boot.verifiedbootstate")
+        val warranty = prop("ro.boot.warranty_bit")
         val debuggable = prop("ro.debuggable")
         val secure = prop("ro.secure")
 
@@ -107,87 +74,66 @@ object RootEvidence {
         if (vbState.isNotBlank()) ev += "ro.boot.verifiedbootstate=$vbState"
         if (warranty.isNotBlank()) ev += "ro.boot.warranty_bit=$warranty"
 
-        // ---- 2. 提权痕迹（不依赖 su）----
-        val traces = mutableListOf<String>()
+        // ---- 2. 收集证据 ----
+        // 强证据：内核模块 / su 可执行
+        val modTrace = readModulesTrace()
+        if (modTrace != null) ev += modTrace
 
-        // 2a. 管理器已安装（最有价值的信号：用户装了 KSU/Magisk 管理器）
-        //     必须用 PackageManager，不能用 pm 命令（App 进程无 shell 权限）
+        val suPaths = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su")
+        val suFound = suPaths.filter { runCatching { File(it).exists() }.getOrDefault(false) }
+        if (suFound.isNotEmpty()) ev += "发现 su：${suFound.joinToString()}"
+
+        // 弱证据：管理器已安装
         val managerPkgs = listOf(
             "me.weishu.kernelsu", "com.sukisu.ultra", "com.sukisu.nova",
             "com.rifsxd.ksunext", "io.milksu.manager", "com.xecpro.kernel",
             "com.sevenk.core", "com.topjohnwu.magisk", "me.bmax.apatch",
         )
         val installed = managerPkgs.filter { isPkgInstalled(context, it) }
-        if (installed.isNotEmpty()) {
-            traces += "已装管理器：${installed.joinToString()}"
-        }
+        if (installed.isNotEmpty()) ev += "已装管理器：${installed.joinToString()}"
+        if (debuggable == "1" && secure == "0") ev += "ro.debuggable=1 且 ro.secure=0"
 
-        // 2b. /proc/modules 里是否已有内核模块（部分机型 App 可读）
-        val modTrace = readModulesTrace()
-        if (modTrace != null) traces += modTrace
+        val strongTrace = (modTrace != null) || suFound.isNotEmpty()
+        val weakTrace = installed.isNotEmpty()
 
-        // 2c. 常见 su 路径
-        val suPaths = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/su/bin/su")
-        val suFound = suPaths.filter { runCatching { File(it).exists() }.getOrDefault(false) }
-        if (suFound.isNotEmpty()) traces += "发现 su：${suFound.joinToString()}"
-
-        // 2d. 包管理里能看到 su 相关进程痕迹
-        if (debuggable == "1" && secure == "0") {
-            traces += "ro.debuggable=1 且 ro.secure=0（调试态）"
-        }
-
-        traces.forEach { ev += it }
-        val hasTrace = traces.isNotEmpty()
-
-        // ---- 3. 判定 Bootloader 状态 ----
-        val propSaysLocked = flashLocked == "1" || vbState == "green"
-
-        // 关键区分：KSU 是「LKM」还是「内建」？
-        //   内建  → 内核被刷过 → BL 必然解锁过 → 现在显示"锁"就是伪回锁
-        //   LKM   → 内核是原厂的，模块靠漏洞/root 加载 → BL 可以真的锁着（越狱）
-        val kernelStr = prop("ro.kernel.version").ifBlank {
-            runCatching {
-                File("/proc/version").readText()
-            }.getOrDefault("")
-        }.lowercase()
+        // ---- 3. KSU 是内建还是 LKM ----
+        val kernelStr = runCatching { File("/proc/version").readText() }
+            .getOrDefault("").lowercase()
         val ksuBuiltin = kernelStr.contains("-ksu") || kernelStr.contains("sukisu") ||
             kernelStr.contains("kernelsu")
-        // 模块在跑但不是内建 → LKM
-        val ksuLkm = (modTrace != null) && !ksuBuiltin
 
-        // 判定：prop 说锁 + 内建 KSU ⇒ 伪回锁
+        // ---- 4. bootloader 判定 ----
+        val propSaysLocked = flashLocked == "1" || vbState == "green"
+
         val bootloader: Bootloader = when {
-            propSaysLocked && ksuBuiltin -> Bootloader.Spoofed
+            // 伪回锁：说上锁，但内核里是内建 KSU（说明内核被刷过 → 必然解锁过）
+            propSaysLocked && ksuBuiltin && strongTrace -> Bootloader.Spoofed
             propSaysLocked -> Bootloader.Locked
             flashLocked == "0" || vbState == "orange" || vbState == "yellow" -> Bootloader.Unlocked
             warranty == "1" -> Bootloader.Unlocked
             else -> Bootloader.Unknown
         }
 
-        // ---- 4. 判定提权状态 ----
-        // 伪回锁属于「永久」的一种：实际已解锁，只是伪装成锁。
+        // ---- 5. 提权判定（只看强证据）----
         val privilege: Privilege = when {
-            !hasTrace -> Privilege.NotRooted
+            !strongTrace -> Privilege.NotRooted
             bootloader == Bootloader.Unlocked -> Privilege.Permanent
-            bootloader == Bootloader.Spoofed -> Privilege.Permanent   // 伪回锁 = 永久
-            // BL 显示锁且 KSU 走 LKM → 真锁 + 漏洞加载 = 越狱
-            bootloader == Bootloader.Locked -> Privilege.Jailbreak
+            bootloader == Bootloader.Spoofed -> Privilege.Permanent
             else -> Privilege.Jailbreak
         }
 
-        return Result(bootloader, privilege, ev).also { r ->
+        val managerOnly = !strongTrace && weakTrace
+
+        return Result(bootloader, privilege, ev, managerOnly).also { r ->
             android.util.Log.i(
                 "ArbiterRoot",
                 "bootloader=$bootloader privilege=$privilege " +
-                    "hasTrace=$hasTrace ksuBuiltin=$ksuBuiltin ksuLkm=$ksuLkm " +
-                    "traces=${traces.size} evidence=$ev"
+                    "strong=$strongTrace weak=$weakTrace ksuBuiltin=$ksuBuiltin managerOnly=$managerOnly " +
+                    "evidence=$ev"
             )
         }
     }
 
-    // ---------------- 工具 ----------------
-
-    /** 读 system prop（不需要 root）。 */
     private fun prop(key: String): String = runCatching {
         val p = ProcessBuilder("getprop", key).redirectErrorStream(true).start()
         val out = p.inputStream.bufferedReader().readText().trim()
@@ -195,12 +141,7 @@ object RootEvidence {
         out
     }.getOrDefault("")
 
-    /**
-     * 包是否已安装。
-     *
-     * 走 [android.content.pm.PackageManager]，因为 App 进程执行 `pm` 命令会被拒
-     * （那是 shell 命令，需要 uid=2000）。这是之前检测一直返回「未提权」的根因。
-     */
+    /** 走 PackageManager（App 进程执行 pm 命令会被拒）。 */
     private fun isPkgInstalled(context: android.content.Context?, pkg: String): Boolean {
         if (context == null) return false
         return runCatching {
@@ -209,7 +150,6 @@ object RootEvidence {
         }.getOrDefault(false)
     }
 
-    /** 从 /proc/modules 找内核模块痕迹。App 可能无权限，失败返回 null。 */
     private fun readModulesTrace(): String? = runCatching {
         val f = File("/proc/modules")
         if (!f.canRead()) return@runCatching null
