@@ -1,6 +1,13 @@
 package com.Harris.DSH.Arbiter
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -361,14 +368,48 @@ fun ChainCompass(
 
             // 中心核心；确认时变成「确定」按钮
             if (confirmVisible && hoveringMeta != null) {
+                // 确定按钮：弹性入场 + 持续呼吸光晕 + 按压回弹
+                // 原来它只是一个静态方块，点下去毫无反馈
+                val appear = remember { Animatable(0f) }
+                LaunchedEffect(confirmVisible) {
+                    if (confirmVisible) {
+                        appear.animateTo(1f, spring(dampingRatio = 0.52f, stiffness = 380f))
+                    }
+                }
+                val breath = rememberInfiniteTransition(label = "confirmBreath")
+                val glow by breath.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 1f,
+                    animationSpec = infiniteRepeatable(
+                        tween(1650, easing = FastOutSlowInEasing),
+                        RepeatMode.Reverse,
+                    ),
+                    label = "glow",
+                )
+                val pressSrc = remember { MutableInteractionSource() }
+                val pressed by pressSrc.collectIsPressedAsState()
+                val pressScale by animateFloatAsState(
+                    targetValue = if (pressed) 0.90f else 1f,
+                    animationSpec = spring(dampingRatio = 0.45f, stiffness = 950f),
+                    label = "pressScale",
+                )
                 Box(
                     Modifier
                         .align(Alignment.Center)
+                        .graphicsLayer {
+                            val s = appear.value * pressScale
+                            scaleX = s
+                            scaleY = s
+                            alpha = appear.value.coerceIn(0f, 1f)
+                        }
                         .size(96.dp)
                         .clip(CircleShape)
                         .background(GREEN)
-                        .shadow(20.dp, CircleShape, ambientColor = GREEN, spotColor = GREEN)
-                        .clickable {
+                        .shadow(
+                            (12 + 16 * glow).dp, CircleShape,
+                            ambientColor = GREEN, spotColor = GREEN,
+                        )
+                        .clickable(interactionSource = pressSrc, indication = null) {
                             val m = hoveringMeta
                             hovering = false
                             hoveringMeta = null
@@ -377,6 +418,18 @@ fun ChainCompass(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
+                    // 内圈呼吸描边：让按钮「活着」，而不是一块静止的绿
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(7.dp)
+                            .clip(CircleShape)
+                            .border(
+                                (1.2f + 1.0f * glow).dp,
+                                Color.White.copy(alpha = 0.30f + 0.40f * glow),
+                                CircleShape,
+                            )
+                    )
                     Text("确定", color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
                 }
             } else {
