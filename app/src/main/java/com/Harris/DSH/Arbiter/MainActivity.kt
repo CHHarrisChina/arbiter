@@ -1338,11 +1338,13 @@ fun HomeTab(
                         )
                     }
                     Spacer(Modifier.width(10.dp))
+                    // 已提权时不再显示准备度百分比：显示 65% 与「已越狱」矛盾
                     StatusRing(
-                        progress = readiness,
-                        centerText = "${(readiness * 100).toInt()}%",
-                        centerSub = "准备",
+                        progress = if (profile.hasRoot) 1f else readiness,
+                        centerText = if (profile.hasRoot) "\u221E" else "${(readiness * 100).toInt()}%",
+                        centerSub = if (profile.hasRoot) profile.rootMode.label else "准备",
                         c = c,
+                        infinite = profile.hasRoot,
                     )
                 }
 
@@ -1569,6 +1571,8 @@ fun StatusRing(
     centerSub: String,
     c: ArbColors,
     size: androidx.compose.ui.unit.Dp = 78.dp,
+    /** true = 已提权，中心显示彩色无穷符号。 */
+    infinite: Boolean = false,
 ) {
     val animated by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
@@ -1615,12 +1619,29 @@ fun StatusRing(
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                centerText,
-                color = c.text,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold,
-            )
+            if (infinite) {
+                // 已提权：彩色无穷符号，比百分比更有存在感
+                Text(
+                    centerText,
+                    style = androidx.compose.ui.text.TextStyle(
+                        brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                            listOf(
+                                Color(0xFF5EEAD4), Color(0xFF5BC8FF),
+                                Color(0xFFA78BFA), Color(0xFFF472B6), Color(0xFF5EEAD4),
+                            )
+                        ),
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                )
+            } else {
+                Text(
+                    centerText,
+                    color = c.text,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
             Text(centerSub, color = c.sub, fontSize = 8.5.sp)
         }
     }
