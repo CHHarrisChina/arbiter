@@ -1071,7 +1071,19 @@ fun AppRoot(
             exit = fadeOut(tween(320)),
             modifier = Modifier.align(Alignment.Center)
         ) {
-            ExploitSuccessEffect(visible = true, c = c)
+            ExploitSuccessEffect(
+                    visible = true,
+                    c = c,
+                    managerPackage = runCatching {
+                        if (profile.managerInstalled) {
+                            // 优先当前管理器；没有就取第一个已装的
+                            com.Harris.DSH.Arbiter.manager.ManagerScanner(ctx).scan()
+                                .managers.firstOrNull()?.packageName
+                        } else null
+                    }.getOrNull(),
+                    managerLabel = profile.managerName,
+                    detail = "内核 ${profile.kernel}",
+                )
         }
         }
     }
