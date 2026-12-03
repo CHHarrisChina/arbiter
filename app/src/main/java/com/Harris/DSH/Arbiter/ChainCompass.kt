@@ -370,12 +370,14 @@ fun ChainCompass(
             if (confirmVisible && hoveringMeta != null) {
                 // 确定按钮：弹性入场 + 持续呼吸光晕 + 按压回弹
                 // 原来它只是一个静态方块，点下去毫无反馈
-                val appear = remember { Animatable(0f) }
-                LaunchedEffect(confirmVisible) {
-                    if (confirmVisible) {
-                        appear.animateTo(1f, spring(dampingRatio = 0.52f, stiffness = 380f))
-                    }
-                }
+                // 用 animateFloatAsState 而不是 Animatable + LaunchedEffect：
+                // 后者写在 if 块里，块重建时协程会被取消，appear 永远停在 0，
+                // 表现就是「按钮存在但完全点不动」。
+                val appear by animateFloatAsState(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.52f, stiffness = 380f),
+                    label = "confirmAppear",
+                )
                 val breath = rememberInfiniteTransition(label = "confirmBreath")
                 val glow by breath.animateFloat(
                     initialValue = 0f,
@@ -397,10 +399,10 @@ fun ChainCompass(
                     Modifier
                         .align(Alignment.Center)
                         .graphicsLayer {
-                            val s = appear.value * pressScale
+                            val s = appear * pressScale
                             scaleX = s
                             scaleY = s
-                            alpha = appear.value.coerceIn(0f, 1f)
+                            alpha = appear.coerceIn(0f, 1f)
                         }
                         .size(96.dp)
                         .clip(CircleShape)

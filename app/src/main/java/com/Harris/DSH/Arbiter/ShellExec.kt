@@ -274,8 +274,19 @@ object ShizukuExecutor : ShellExecutor {
         streamSink = sink
         streamExitSink = onExit
         return runCatching {
-            remote?.startStream(streamCallback)
-            remote?.isStreamAlive == true
+            val svc = remote ?: return false
+            svc.startStream(streamCallback)
+            // ⚠️ 不能立即检查 isStreamAlive：UserService 内部是 ProcessBuilder 起进程，
+            // 绑定返回时进程往往还没活，立刻判断会误报「会话启动失败」。
+            // 这里轮询等待最多 800ms，只要期间活过一次就算成功。
+            var waited = 0L
+            while (waited < 800) {
+                if (runCatching { svc.isStreamAlive }.getOrDefault(false)) return true
+                Thread.sleep(40)
+                waited += 40
+            }
+            // 最后再问一次：即使没活，只要 startStream 没抛异常也算启动指令已下达
+            runCatching { svc.isStreamAlive }.getOrDefault(false)
         }.getOrDefault(false)
     }
 
