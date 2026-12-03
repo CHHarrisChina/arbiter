@@ -971,7 +971,9 @@ fun AppRoot(
                             onOpenWallpaperPicker = { showWallpaperPicker = true },
                             animationsOn, onAnimationsToggle,
                             autoRootOnBoot = autoRootOnBoot,
-                            onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot }
+                            onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot },
+                            onPreviewSuccess = { showSuccessEffect = true },
+                            onPreviewFail = { exploitFailReason = it },
                         )
                         else -> Box(Modifier.fillMaxSize())
                     }
@@ -1087,6 +1089,7 @@ fun AppRoot(
                                         }.getOrNull()
                                         if (tbl == null) {
                                             p("❌ 没有与内核精确匹配的偏移表")
+                                            exploitFailReason = ExploitFailReason.NoTable
                                             p("   清单见「内核识别」→ 精确内核表")
                                             preflightDone = true
                                             return@launch
@@ -1101,6 +1104,7 @@ fun AppRoot(
                                         }.getOrNull().orEmpty()
                                         if (!tblText.contains("direct_bootid_parent")) {
                                             p("❌ 该表缺 direct_bootid_parent")
+                                            exploitFailReason = ExploitFailReason.TableIncomplete
                                             p("   这个字段依赖 sysctl_bootid 的 rb_node 布局，无法从镜像推导")
                                             p("   当前 release：${tbl.release}")
                                             p("   换用已实测过该字段的表（本机那份 406 已补全）")
@@ -1111,6 +1115,7 @@ fun AppRoot(
                                         val sh = com.Harris.DSH.Arbiter.shell.ShellRouter.pick()
                                         if (sh == null) {
                                             p("❌ 没有可用的无线调试通道")
+                                            exploitFailReason = ExploitFailReason.NoChannel
                                             preflightDone = true
                                             return@launch
                                         }
@@ -1128,6 +1133,7 @@ fun AppRoot(
                                         val soP = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
                                             .prepareSo(ctx, pfCfg).getOrElse { e ->
                                                 p("❌ SO 准备失败：${e.message}")
+                                                exploitFailReason = ExploitFailReason.AssetFail
                                                 preflightDone = true
                                                 return@launch
                                             }
@@ -1143,6 +1149,7 @@ fun AppRoot(
                                                     .prepareKo(ctx, pfCfg)
                                             }.getOrElse { e ->
                                                 p("❌ KO 解压失败：${e.message}")
+                                                exploitFailReason = ExploitFailReason.AssetFail
                                                 preflightDone = true
                                                 return@launch
                                             }
@@ -1163,6 +1170,7 @@ fun AppRoot(
                                                     !actual.trim().startsWith(need.trim())
                                                 ) {
                                                     p("❌ 管理器版本不符：KO 要求 v$need，已装 v$actual")
+                                                    exploitFailReason = ExploitFailReason.VersionMismatch
                                                     p("   版本不符会被管理器拒绝（提示需要更新内核）")
                                                     preflightDone = true
                                                     return@launch
@@ -1804,11 +1812,6 @@ fun AppRoot(
                 reason = reason,
                 backdrop = backdrop,
                 c = c,
-                onRetry = {
-                    exploitFailReason = null
-                    // 重试：重新走提权流程（当前 dry-run，真实提权后重跑 SO）
-                    showChainPicker = true
-                },
                 onBack = {
                     exploitFailReason = null
                     exploitState = ExploitUiState.Idle
@@ -1826,14 +1829,17 @@ fun AppRoot(
             ExploitSuccessEffect(
                     visible = true,
                     c = c,
-                    managerPackage = runCatching {
+                    // 必须跟着用户实际选的管理器走：提权用的是哪家，就跳哪家。
+                    // 原来取的是「扫描到的第一个」，未必是用户选的那个 —— 跳错应用。
+                    managerPackage = execManager ?: runCatching {
                         if (profile.managerInstalled) {
-                            // 优先当前管理器；没有就取第一个已装的
                             com.Harris.DSH.Arbiter.manager.ManagerScanner(ctx).scan()
                                 .managers.firstOrNull()?.packageName
                         } else null
                     }.getOrNull(),
-                    managerLabel = profile.managerName,
+                    managerLabel = execManager?.let { pk ->
+                        com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.find(pk)?.label ?: pk
+                    } ?: profile.managerName,
                     detail = "内核 ${profile.kernel}",
                 )
         }
@@ -4417,12 +4423,51 @@ fun SettingsTab(
     onAnimationsToggle: () -> Unit,
     autoRootOnBoot: Boolean = false,
     onAutoRootToggle: () -> Unit = {},
+    /** 动效预览：不用跑提权就能确认成功/失败动效是否正常 */
+    onPreviewSuccess: () -> Unit = {},
+    onPreviewFail: (ExploitFailReason) -> Unit = {},
 ) {
     var themeMsg by remember { mutableStateOf<String?>(null) }
     Column(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
     ) {
+        /* 动效预览：跑一次提权要重启 + 等 uptime，成本太高，
+         * 所以给个入口直接触发成功动效 / 失败弹窗，确认 UI 链路是通的。 */
+        ArbCard(backdrop, c) {
+            Text("动效预览", color = c.sub, fontSize = 13.sp)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "不用跑提权就能确认成功动效与失败弹窗是否正常显示",
+                color = c.sub.copy(alpha = 0.7f), fontSize = 10.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            ArbButton("成功动效", c.accent, Modifier.fillMaxWidth()) { onPreviewSuccess() }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "失败弹窗 · 逐个预览",
+                color = c.sub.copy(alpha = 0.7f), fontSize = 10.sp
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ExploitFailReason.entries.forEach { r ->
+                    Box(
+                        Modifier.clip(RoundedCornerShape(9.dp))
+                            .background(RED.copy(alpha = 0.10f))
+                            .border(1.dp, RED.copy(alpha = 0.30f), RoundedCornerShape(9.dp))
+                            .clickable { onPreviewFail(r) }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(r.title, color = RED, fontSize = 9.5.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
         ArbCard(backdrop, c) {
             Text("主题", color = c.sub, fontSize = 13.sp)
             Spacer(Modifier.height(12.dp))
