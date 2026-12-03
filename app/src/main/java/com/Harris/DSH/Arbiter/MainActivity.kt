@@ -2581,6 +2581,45 @@ fun TerminalTab(
                 }
             }
         }
+        /* Arbiter 提权：走我们自己的 UAF 链，不依赖管理器的 su。
+           执行后 SO 会启动 uid=0 的 sh -i，终端直接接管那个 shell，
+           于是终端页和提权链真正衔接起来了。 */
+        if (mode == TerminalMode.AdbShell) {
+            Box(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(c.accent.copy(alpha = 0.12f))
+                    .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(11.dp))
+                    .clickable {
+                        scope.launch {
+                            val cfg = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.Config()
+                            val so = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
+                                .prepareSo(ctx, cfg).getOrNull()
+                            if (so == null) {
+                                TerminalHolder.write(
+                                    "\u001b[31m[Arbiter] SO 部署失败，检查 Shizuku\u001b[0m\r\n".toByteArray()
+                                )
+                                return@launch
+                            }
+                            val ko = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.prepareKo(ctx, cfg)
+                            val offs = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.readOffsets(ctx, cfg)
+                            val cmd = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
+                                .launchCommand(so, offs, ko.absolutePath, cfg, interactive = true)
+                            TerminalHolder.write(
+                                "\u001b[36m[Arbiter] 启动提权链…提权成功后可直接输入 root 命令\u001b[0m\r\n".toByteArray()
+                            )
+                            TerminalHolder.write((cmd + "\n").toByteArray())
+                        }
+                    }
+                    .padding(vertical = 9.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "⚡ Arbiter 提权（不依赖管理器 su）",
+                    color = c.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
 
         /* 当前模式说明 + 未授权提示 */
         Row(

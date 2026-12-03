@@ -191,12 +191,22 @@ object ChainEngine {
         offsetsText: String,
         koPath: String,
         cfg: Config,
+        /**
+         * true = 交互模式：**不设** PRAGUE_NO_SHELL。
+         *
+         * SO 提权成功后 child 会 `execl("/system/bin/sh","sh","-i")`，
+         * 终端可以继续往同一个 stdin 写命令，于是那个 uid=0 的 shell 被接管。
+         * 这是「终端页」和「提权链」的衔接点。
+         *
+         * false = 一次性模式（首页用）：跑完即退，只装 KO。
+         */
+        interactive: Boolean = false,
     ): String {
         val env = mutableMapOf(
             "ARB_OFFSETS_TEXT" to quote(offsetsText),
             "KSU_MODULE" to quote(koPath),
-            "PRAGUE_NO_SHELL" to "1",
         )
+        if (!interactive) env["PRAGUE_NO_SHELL"] = "1"
         if (cfg.dynamic) env["ARB_SKIP_KO"] = "1"
         val prefix = env.entries.joinToString(" ") { "${it.key}=${it.value}" }
         // 不再 cd 到 TMP：SO 用绝对路径，工作目录无所谓
