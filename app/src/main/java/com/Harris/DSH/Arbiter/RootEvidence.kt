@@ -76,6 +76,21 @@ object RootEvidence {
 
         // ---- 2. 收集证据 ----
         // 强证据：内核模块 / su 可执行
+        //
+        // ⚠️ App 自身（untrusted_app 域）读 /proc/modules 会被 SELinux 直接拒绝，
+        // File("/system/bin/su").exists() 也永远是 false —— KernelSU 的 su
+        // 不是文件系统对象，而是 init 阶段的 execve 钩子，App 的挂载命名空间里根本没有它。
+        // 所以这两条路在 App 身份下必然全灭，重启、刷新都没用。
+        //
+        // 但 uid=2000 的 shell 域两者都能用，而 App 手里正好有无线调试通道
+        // （Shevery / Stellar / Shizuku，ShellRouter 自动选）。所以改成用 shell 身份查。
+        val shellProbe = probeViaShell()
+        if (shellProbe != null) {
+            if (shellProbe.modCount > 0) ev += "内核模块：ksu(${shellProbe.modCount})"
+            if (shellProbe.enforcing >= 0) ev += "enforce=${shellProbe.enforcing}"
+            if (shellProbe.kernelRelease.isNotBlank()) ev += "内核：${shellProbe.kernelRelease.take(40)}"
+        }
+
         val modTrace = readModulesTrace()
         if (modTrace != null) ev += modTrace
 
@@ -93,14 +108,18 @@ object RootEvidence {
         if (installed.isNotEmpty()) ev += "已装管理器：${installed.joinToString()}"
         if (debuggable == "1" && secure == "0") ev += "ro.debuggable=1 且 ro.secure=0"
 
-        val strongTrace = (modTrace != null) || suFound.isNotEmpty()
+        val strongTrace = (shellProbe?.modCount ?: 0) > 0 || modTrace != null || suFound.isNotEmpty()
         val weakTrace = installed.isNotEmpty()
 
         // ---- 3. KSU 是内建还是 LKM ----
-        val kernelStr = runCatching { File("/proc/version").readText() }
-            .getOrDefault("").lowercase()
+        // 内建 = 内核镜像被刷过/打过补丁（版本串里带 ksu 标记）→ 永久
+        // LKM  = 运行时 late-load，镜像原样 → 越狱（重启就没了）
+        val kernelStr = (shellProbe?.kernelRelease ?: "").ifBlank {
+            runCatching { File("/proc/version").readText() }.getOrDefault("")
+        }.lowercase()
         val ksuBuiltin = kernelStr.contains("-ksu") || kernelStr.contains("sukisu") ||
             kernelStr.contains("kernelsu")
+        if (ksuBuiltin) ev += "内核已内建 KSU（镜像被改）"
 
         // ---- 4. bootloader 判定 ----
         val propSaysLocked = flashLocked == "1" || vbState == "green"
@@ -115,8 +134,13 @@ object RootEvidence {
         }
 
         // ---- 5. 提权判定（只看强证据）----
+        // 用户定义的判据：
+        //   内核无 KO 加载            → 没提权
+        //   有 KO + 镜像没被改        → 越狱（运行时加载，重启即失效）
+        //   有 KO + 镜像被改/刷过     → 永久
         val privilege: Privilege = when {
             !strongTrace -> Privilege.NotRooted
+            ksuBuiltin -> Privilege.Permanent
             bootloader == Bootloader.Unlocked -> Privilege.Permanent
             bootloader == Bootloader.Spoofed -> Privilege.Permanent
             else -> Privilege.Jailbreak
@@ -140,6 +164,33 @@ object RootEvidence {
         p.waitFor()
         out
     }.getOrDefault("")
+
+    /**
+     * 用 uid=2000 的 shell 身份做检测。
+     *
+     * App 自己是 untrusted_app 域：`/proc/modules`、`/proc/version` 全部 Permission denied，
+     * 而 `File("/system/bin/su").exists()` 在 KernelSU 上必然是 false
+     * （su 是 execve 钩子，不在文件系统里）。三条强证据通道在 App 身份下全灭。
+     *
+     * shell 域（u:r:shell:s0）两条都能读，所以走无线调试通道代跑一次。
+     * 没有任何可用通道时返回 null，调用方回退到弱证据。
+     */
+    private fun probeViaShell(): ShellProbe? = runCatching {
+        val cmd = "echo M:; grep -cE 'kernelsu|kpm|susfs|apatch' /proc/modules 2>/dev/null; " +
+            "echo V:; cat /proc/version 2>/dev/null; " +
+            "echo E:; cat /sys/fs/selinux/enforce 2>/dev/null"
+        val out = TerminalModes
+            .executorFor(TerminalMode.AdbShell)
+            .exec(cmd, 8000)
+        if (out.isBlank() || out.contains("失败") || out.contains("未授权")) return null
+
+        val mod = Regex("M:\\s*\\n?\\s*(\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val ver = out.substringAfter("V:", "").substringBefore("E:").trim()
+        val enf = Regex("E:\\s*\\n?\\s*(\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+        ShellProbe(mod, ver, enf)
+    }.getOrNull()
+
+    private data class ShellProbe(val modCount: Int, val kernelRelease: String, val enforcing: Int)
 
     /** 走 PackageManager（App 进程执行 pm 命令会被拒）。 */
     private fun isPkgInstalled(context: android.content.Context?, pkg: String): Boolean {

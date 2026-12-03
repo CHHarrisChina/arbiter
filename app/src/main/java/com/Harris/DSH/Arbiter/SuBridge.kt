@@ -33,6 +33,34 @@ object SuBridge {
                 p.inputStream.bufferedReader().readText().trim().isNotEmpty()
             }.getOrDefault(false)
 
+    /* ---------------- 授权状态缓存 ---------------- */
+
+    private const val PREF = "arb_root_state"
+    private const val KEY_GRANTED = "granted"
+
+    /**
+     * 记住上次的授权结果。
+     *
+     * 为什么需要缓存：启动时不能主动调 su——**未授权时会弹出管理器授权框**，
+     * 每次开 App 都弹一次不可接受。所以用上次的结果作初值，
+     * 等用户真正请求 root（终端 ROOT 模式 / 提权）时再刷新。
+     */
+    fun rememberGranted(ctx: android.content.Context?, granted: Boolean) {
+        if (ctx == null) return
+        runCatching {
+            ctx.getSharedPreferences(PREF, android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_GRANTED, granted).apply()
+        }
+    }
+
+    fun lastGranted(ctx: android.content.Context?): Boolean {
+        if (ctx == null) return false
+        return runCatching {
+            ctx.getSharedPreferences(PREF, android.content.Context.MODE_PRIVATE)
+                .getBoolean(KEY_GRANTED, false)
+        }.getOrDefault(false)
+    }
+
     data class RootResult(
         val granted: Boolean = false,
         val denied: Boolean = false,

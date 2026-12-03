@@ -859,6 +859,67 @@ BOOTID_WRITE_PASS attempt=1 q0=0xffffff800269f0d8 q1=0xffffffebf776e280 slide=0x
 
 ## 九、下一步计划
 
+### 📋 2026-12-04 待办（用户明确的架构决策，明天先做这个）
+
+**当前状态：提权链已完整跑通**（2026-12-04 00:58 实测，late-load 成功，
+`uid=0 context=u:r:ksu:s0` + `kernelsu 544768 Live` + `enforce=1`）。
+静态路线**尚不可用**，原因见下。
+
+#### ① 静态注入必须由 App 层完成，不能交给 SO
+
+用户明确：**SO 尾部那套自主加载已经砍掉**，目的是让动态/静态都能支持。
+所以 SO 永远带 `ARB_SKIP_KO=1`，只负责「提权到 root + permissive」，KO 由 App 层在 root shell 里注入。
+
+现状缺陷（明天要修）：
+
+| 缺什么 | 具体问题 |
+|---|---|
+| **加载器** | `StaticKoExecutor.commands()` 调 `${workDir}/arb-ko-loader`，**这个文件不存在**。包里只有 libchain.so / KO / 偏移表。`precheck` 也不检查 loader，会直接执行不存在的文件 |
+| **slide 传递** | SO 用 `ARB_SLIDE=0x...` 环境变量把 slide 传给 root shell，**App 层从没解析过**，`env.slide` 恒为 0，`precheck` 直接拒 |
+
+**方案**：给 SO 加独立入口，复用已有的 `ksu_patch_module` + `finit_module`：
+
+```
+libchain.so --run              提权（永远 ARB_SKIP_KO=1）
+libchain.so --load-ko <path>   静态注入：填符号 + finit_module，不碰提权
+```
+
+需要改 SO 源码 + 重编译（用户确认「App 层加载 KO 的能力编译时验证过，可行」）。
+
+#### ② 动态 / 静态是**两个独立选项**，不是同一管理器的两种模式
+
+用户明确：同一个管理器如果两边都支持，选择界面要**分别列出两条**，不能合并成一个。
+
+带一个 KO 执行器模块即可。
+
+#### ③ late-load 可行性检测必须前置到软件层
+
+用户明确要求：动态选项在**选择界面就判断并置灰/不可选**，提示「该管理器不支持动态加载」，
+而不是等 SO 提权完、到 App 层加载时才发现没有 KO 文件。
+
+已知案例：**XEC 的 APK 里一个 KO 都没有**，无法动态支持。
+
+现状缺陷：`KsudLateLoadExecutor.precheck()` 只检查
+`ksudPath` / `managerPackage` / `KsudKmi.isVulnerable(kmi)`，
+**没检查管理器是否真的有内嵌 KO** —— 这是漏洞。
+`KO_SEARCH_PATTERNS` 已有路径模板，扫不到就该判不可用。
+
+#### ④ 明天先测静态支持
+
+流程：从各管理器 release 取 KO（或自己 DDK 编）→ 按
+`<前缀>-<版本>-<KMI>.ko` 命名放进 `files/ko/generic/` → 选静态路线 → 验证注入。
+
+本机：KMI `android16-6.12`，内核 `6.12.69-...g586bfab1b9c5`，偏移表命中
+`builtin-k90max-os4-406.conf`。静态 KO 版本必须与已装管理器版本一致（强校验已实现）。
+
+#### ⑤ 成功率现状（2026-12-04 凌晨实测，供明天参考）
+
+6 次尝试 2 次成功（≈33%）。失败模式只有一种：`changed=1` → `STAGE0_MISS_NOT_PROVEN`。
+成功的两次都是 `ATTEMPT_DEFER`（attempt=1 无 discard）→ attempt=2 命中。
+
+**这是 UAF 抢页的固有概率性，没有「安全失败」选项**（失败即 panic）。
+所以通用支持的定位应是「失败后能恢复」，不是追求单次高成功率。
+
 ### 🏆🏆🏆 完整链路打通（2026-12-02 16:2x，本机实测，全程未死机）
 
 **`prague-final --run` + `PRAGUE_NO_SHELL=1`，一次通过，uptime 2218 秒全程未重启。**

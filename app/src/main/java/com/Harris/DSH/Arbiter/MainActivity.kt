@@ -624,8 +624,9 @@ fun AppRoot(
             }
         }
     }
-    // root 授权状态（用户主动请求后才有值）
-    var rootGranted by remember { mutableStateOf(false) }
+    // root 授权状态（用户主动请求后才有值）。
+    // 初值取上次缓存的授权结果 —— 启动时主动调 su 会弹管理器授权框，不能那么做。
+    var rootGranted by remember { mutableStateOf(SuBridge.lastGranted(ctx)) }
     // 系统负载：CPU 需要 Shizuku/root 通道（app 被 SELinux 禁止读 /proc/stat）
     var systemLoad by remember { mutableStateOf(readSystemLoad(shellAvailable = false)) }
     LaunchedEffect(Unit) {
@@ -849,6 +850,8 @@ fun AppRoot(
                             scope.launch {
                                 logs += LogEntry("[root] 请求 su 授权（终端）…", LogKind.Info)
                                 val r = withContext(Dispatchers.IO) { SuBridge.requestRoot() }
+                                // 记下授权结果，下次启动直接用，不必再弹一次授权框
+                                SuBridge.rememberGranted(ctx, r.granted)
                                 if (r.granted) {
                                     rootGranted = true
                                     logs += LogEntry("[root] 终端已切换到 root · #", LogKind.Ok)
@@ -882,6 +885,7 @@ fun AppRoot(
                     when (t) {
                         0 -> HomeTab(
                             backdrop, c, effectiveProfile, systemLoad,
+                            rootGranted = rootGranted,
                             exploiting = exploiting,
                             exploitState = exploitState,
                             exploitLog = exploitLog,
@@ -1313,6 +1317,10 @@ fun AppRoot(
                                     log("   命令结构：${cmdLines.size} 行 · 首行 ${cmdLines.first().take(40)}")
                                     // 统计 SO 实际吐了多少行：用于区分「真的没输出」和「输出被缓冲吞了」
                                     var soLines = 0
+                                    // 本次提权是否已有结论。
+                                    // 交互模式下 late-load 由我们主动收尾，之后会 stop() 关会话，
+                                    // 那会触发 onExit —— 不加这个标志会把结论重复算一遍。
+                                    var soFinished = false
                                     // 动态路线：一旦看到 root shell 就绪，立刻把 late-load 喂进去。
                                     // SO 的 child 在 ROOT_CHILD_HOLD_PASS 之后 exec sh -i，
                                     // 此时 stdin 归我们接管；SO 一退出 root 就没了，所以必须抢在这个窗口。
@@ -1369,9 +1377,63 @@ fun AppRoot(
                                                             kotlinx.coroutines.delay(1500)
                                                             kl.commands(env).forEach { c ->
                                                                 ExploitRunner.writeRaw(c)
-                                                                kotlinx.coroutines.delay(250)
+                                                                kotlinx.coroutines.delay(300)
                                                             }
-                                                            exploitLog = exploitLog + "→ late-load 命令已发送"
+                                                            exploitLog = exploitLog +
+                                                                "→ late-load 已下发，等待模块就绪…"
+                                                            logWrite("→ late-load 已下发，轮询验证")
+
+                                                            // 轮询验证。
+                                                            // 之前发完命令就干等 onExit，但交互模式下
+                                                            // SO 的 root shell 一直等输入、永不退出，
+                                                            // onExit 不触发 → 提权永远卡在 Running。
+                                                            var koOk = false
+                                                            for (i in 1..12) {
+                                                                kotlinx.coroutines.delay(1500)
+                                                                koOk = runCatching {
+                                                                    com.Harris.DSH.Arbiter.chainrunner
+                                                                        .ChainEngine.verify()
+                                                                }.getOrDefault(false)
+                                                                if (koOk) break
+                                                                if (i % 3 == 0) exploitLog =
+                                                                    exploitLog + "  验证中 $i/12…"
+                                                            }
+
+                                                            soFinished = true
+                                                            if (koOk) {
+                                                                exploitLog = exploitLog +
+                                                                    "✅ KO 已加载（late-load 成功）"
+                                                                logWrite("✅ KO 已加载（late-load 成功）")
+                                                                exploiting = true
+                                                                exploitState = ExploitUiState.Done
+                                                                showSuccessEffect = true
+                                                            } else {
+                                                                exploitLog = exploitLog +
+                                                                    "⚠ late-load 已下发，但内核侧未确认" +
+                                                                    "（ksud 加载可能仍在异步进行，稍后看管理器状态）"
+                                                                logWrite("⚠ 内核侧未确认")
+                                                                exploitState = ExploitUiState.Done
+                                                            }
+
+                                                            // 收尾：关掉会话，否则 root shell 一直挂着
+                                                            runCatching { ExploitRunner.stop() }
+
+                                                            // 重新探测设备状态。
+                                                            // 不刷新的话「是否越狱 / 永久」还是提权前的旧值，
+                                                            // 用户必须重启 App 才能看到，等于检测失效。
+                                                            val np = withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    DeviceProbe.probe(ctx)
+                                                                }.getOrNull()
+                                                            }
+                                                            val nps = withContext(Dispatchers.IO) {
+                                                                runCatching {
+                                                                    PermProbe.probe(ctx)
+                                                                }.getOrNull()
+                                                            }
+                                                            if (np != null) profile = np
+                                                            if (nps != null) permState = nps
+                                                            exploitLog = exploitLog + "→ 设备状态已刷新"
                                                         }
                                                     } else {
                                                         exploitLog = exploitLog +
@@ -1384,6 +1446,10 @@ fun AppRoot(
                                         },
                                         onExit = { code ->
                                             scope.launch {
+                                                // 交互模式下由 late-load 分支主动收尾并给出结论，
+                                                // 之后 stop() 触发的这次 onExit 不应再重复判定
+                                                if (soFinished) return@launch
+                                                soFinished = true
                                                 exploitLog = exploitLog + "→ 进程退出 code=$code"
 
                                                 // ── 第一层：命令到底有没有送进 shell ──
@@ -2254,6 +2320,8 @@ fun HomeTab(
     c: ArbColors,
     profile: DeviceProfile,
     systemLoad: SystemLoad,
+    /** 管理器是否已给本 App 授权 root（决定首页 root 胶囊的三态） */
+    rootGranted: Boolean = false,
     exploiting: Boolean = false,
     exploitState: ExploitUiState = ExploitUiState.Idle,
     exploitLog: List<String> = emptyList(),
@@ -2364,10 +2432,23 @@ fun HomeTab(
                         )
                     }
                     item {
+                        // root 授权三态：这个胶囊判断的是「管理器有没有给本 App 授权 root」，
+                        // 不是「设备有没有 root」。所以没授权时不能亮绿。
+                        val okGreen = Color(0xFF34C759)
+                        val (rootText, rootTint) = when {
+                            !profile.managerInstalled ->
+                                "未激活" to RED
+                            !rootGranted ->
+                                "${profile.managerName ?: "管理器"} · 未授权" to WARN
+                            else ->
+                                "${profile.rootManager ?: profile.managerName ?: "管理器"} · 已授权" to okGreen
+                        }
                         MetricChip(
                             "root",
-                            if (profile.hasRoot) (profile.rootManager ?: "已授权") else "未授权",
-                            profile.hasRoot, c
+                            rootText,
+                            rootGranted,
+                            c,
+                            tint = rootTint,
                         )
                     }
                     item {
@@ -2872,7 +2953,11 @@ fun MetricChip(
     value: String,
     ok: Boolean,
     c: ArbColors,
+    /** 覆盖状态色（用于三态场景，如 root 授权：红/橙/绿）。为 null 时按 ok 二态取色。 */
+    tint: Color? = null,
 ) {
+    val dotColor = tint ?: if (ok) c.accent else WARN
+    val textColor = if (tint != null) c.text else if (ok) c.text else WARN
     Row(
         Modifier
             .clip(RoundedCornerShape(12.dp))
@@ -2882,7 +2967,7 @@ fun MetricChip(
     ) {
         Box(
             Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
-                .background(if (ok) c.accent else WARN)
+                .background(dotColor)
         )
         Spacer(Modifier.width(7.dp))
         Column {
@@ -2890,7 +2975,7 @@ fun MetricChip(
             Spacer(Modifier.height(2.dp))
             Text(
                 value,
-                color = if (ok) c.text else WARN,
+                color = textColor,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
