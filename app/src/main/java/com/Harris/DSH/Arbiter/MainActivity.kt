@@ -649,8 +649,14 @@ fun AppRoot(
     var showChainPicker by remember { mutableStateOf(false) }
     // 未授权无线调试时的提示（不跳转，只告知）
     var pendingShizukuPrompt by remember { mutableStateOf(false) }
-    // 选完链后的免责确认框
+    // 点「开始提权」后的完整流程：鉴权 → 免责 → 选路线 → 罗盘选链 → 执行
     var showDisclaimer by remember { mutableStateOf(false) }
+    // 免责是否已同意（本次会话内只问一次）
+    var disclaimerAccepted by remember { mutableStateOf(false) }
+    // 路线选择弹窗
+    var showRoutePicker by remember { mutableStateOf(false) }
+    // KO 加载路线：true = 动态（管理器 late-load），false = 静态（SO 自己 finit_module）
+    var execDynamic by remember { mutableStateOf(true) }
     // 确认后要执行的链
     var pendingChain by remember { mutableStateOf<CveMeta?>(null) }
     // 是否正在执行提权链（驱动首页「正在提权中 / 提权成功 / 管理器已加载」文案）
@@ -696,8 +702,13 @@ fun AppRoot(
     }
 
     // 侧滑/返回键：先退出选择器/详情 -> 再回首页 -> 都没有才退出 App
-    BackHandler(enabled = showKernelDetail || showSpecialPerm || showWallpaperPicker || showChainPicker || tab != 0) {
+    BackHandler(
+        enabled = showKernelDetail || showSpecialPerm || showWallpaperPicker ||
+            showChainPicker || showRoutePicker || showDisclaimer || tab != 0
+    ) {
         when {
+            showDisclaimer -> showDisclaimer = false
+            showRoutePicker -> showRoutePicker = false
             showChainPicker -> showChainPicker = false
             showKernelDetail -> showKernelDetail = false
             showSpecialPerm -> showSpecialPerm = false
@@ -852,12 +863,15 @@ fun AppRoot(
                             exploitState = exploitState,
                             exploitLog = exploitLog,
                             onOpenKernel = { showKernelDetail = true },
-                            // 「开始提权」：先查无线调试（Shizuku）授权，未授权就拦住
+                            // 「开始提权」：鉴权 → 免责 → 选路线 → 罗盘选链
                             onStartExploit = {
-                                if (!ShizukuExecutor.hasPermission()) {
+                                if (!com.Harris.DSH.Arbiter.shell.ShellRouter.hasAny()) {
+                                    // 任意一家无线调试软件（Stellar / Shevery / Shizuku）都算数
                                     pendingShizukuPrompt = true
+                                } else if (!disclaimerAccepted) {
+                                    showDisclaimer = true
                                 } else {
-                                    showChainPicker = true
+                                    showRoutePicker = true
                                 }
                             },
                             onRequestShizuku = {
@@ -984,6 +998,7 @@ fun AppRoot(
                             c = c,
                             onSelect = { meta ->
                                 showChainPicker = false
+                                pendingChain = meta
                                 scope.launch {
                                     exploitState = ExploitUiState.Running
                                     exploitLog = emptyList()
@@ -1020,7 +1035,12 @@ fun AppRoot(
                                     log("✅ Shizuku 通道就绪")
 
                                     // ---- 3. 准备资产（SO 走 nativeLibraryDir，不落 TMP）----
-                                    val cfg = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.Config()
+                                    // 路线由用户上一步选定：
+                                    //   dynamic=true  → 加 ARB_SKIP_KO=1，SO 不加载 KO，留给管理器 late-load
+                                    //   dynamic=false → SO 用偏移表填符号后自己 finit_module
+                                    val cfg = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.Config(
+                                        dynamic = execDynamic,
+                                    )
                                     val soPath = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
                                         .prepareSo(ctx, cfg).getOrElse { e ->
                                             log("❌ SO 部署失败：${e.message}")
@@ -1045,13 +1065,33 @@ fun AppRoot(
                                                 exploitLog = exploitLog + "→ 进程退出 code=$code"
                                                 // 判据：不看退出码，看模块是否真进内核
                                                 val loaded = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.verify()
-                                                exploitLog = exploitLog + if (loaded)
-                                                    "✅ KO 已加载（/proc/modules 已确认）"
-                                                else "❌ KO 未加载"
-                                                exploiting = loaded
-                                                exploitState = ExploitUiState.Done
-                                                if (loaded) showSuccessEffect = true
-                                                else exploitFailReason = ExploitFailReason.KoFail
+
+                                                when {
+                                                    loaded -> {
+                                                        exploitLog = exploitLog + "✅ KO 已加载（/proc/modules 已确认）"
+                                                        exploiting = true
+                                                        exploitState = ExploitUiState.Done
+                                                        showSuccessEffect = true
+                                                    }
+
+                                                    // 动态路线下 SO 按设计跳过了 KO 加载（ARB_SKIP_KO=1），
+                                                    // 所以「模块没进来」不等于提权失败 —— root 已经拿到了，
+                                                    // 剩下那一步该由管理器接手。
+                                                    execDynamic -> {
+                                                        exploitLog = exploitLog + "⚠ 已拿到 root，但 KO 归管理器加载（动态路线）"
+                                                        exploitLog = exploitLog + "   若管理器没自动加载，去终端页的 ROOT 会话执行："
+                                                        exploitLog = exploitLog + "   ksud late-load --kmi <KMI> --allow-shell --package-name <管理器包名>"
+                                                        exploiting = false
+                                                        exploitState = ExploitUiState.Done
+                                                    }
+
+                                                    else -> {
+                                                        exploitLog = exploitLog + "❌ KO 未加载"
+                                                        exploiting = false
+                                                        exploitState = ExploitUiState.Done
+                                                        exploitFailReason = ExploitFailReason.KoFail
+                                                    }
+                                                }
                                             }
                                         },
                                     )
@@ -1069,6 +1109,92 @@ fun AppRoot(
         /* 提权失败弹窗（覆盖层）：展示失败原因 + 重试/补救 */
         /* 未授权无线调试：不跳转，明确告知怎么授权。
            之前只设了状态没有 UI，用户看到的就是「按钮点不动」。 */
+        /* 免责声明：首次点「开始提权」必须明确同意 */
+        if (showDisclaimer) {
+            ThemeDialog(
+                visible = true,
+                onDismiss = { showDisclaimer = false },
+                backdrop = backdrop,
+                c = c,
+            ) {
+                Text("开始前请确认", color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "本工具通过内核漏洞获取 root 权限。这类操作有真实风险：\n\n" +
+                        "· 提权失败可能导致内核 panic 并自动重启\n" +
+                        "· 反复触发漏洞有损伤内存的可能，所以本工具不会自动重试\n" +
+                        "· 成功加载内核模块后，设备状态与 root 管理器深度绑定\n" +
+                        "· 系统更新、恢复出厂、刷机都可能让权限失效\n\n" +
+                        "请确认你了解上述后果，并自行承担风险。",
+                    color = c.sub,
+                    fontSize = 11.5.sp,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        Modifier.weight(1f).height(46.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (c.isDark) Color(0x14FFFFFF) else Color(0x0F1E3A5F))
+                            .clickable { showDisclaimer = false },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("取消", color = c.sub, fontSize = 13.sp) }
+
+                    ArbButton("我已了解，继续", c.accent, Modifier.weight(1.5f).height(46.dp)) {
+                        disclaimerAccepted = true
+                        showDisclaimer = false
+                        showRoutePicker = true
+                    }
+                }
+            }
+        }
+
+        /* 路线选择：动态（管理器 late-load）/ 静态（SO finit_module） */
+        if (showRoutePicker) {
+            ThemeDialog(
+                visible = true,
+                onDismiss = { showRoutePicker = false },
+                backdrop = backdrop,
+                c = c,
+            ) {
+                Text("选择加载方式", color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "决定内核模块怎么进内核。不确定就保持「动态」。",
+                    color = c.sub, fontSize = 11.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+
+                RouteOption(
+                    c = c,
+                    title = "动态 · 管理器 late-load",
+                    badge = "推荐",
+                    desc = "调用管理器自带的 ksud 加载官方 KO。不需要偏移表，换机型零适配成本。",
+                    selected = execDynamic,
+                ) { execDynamic = true }
+
+                Spacer(Modifier.height(10.dp))
+
+                RouteOption(
+                    c = c,
+                    title = "静态 · 自带 KO",
+                    badge = null,
+                    desc = "用本机偏移表填符号，由 SO 直接 finit_module。要求内核表精确匹配，可控性最高。",
+                    selected = !execDynamic,
+                ) { execDynamic = false }
+
+                Spacer(Modifier.height(16.dp))
+                ArbButton("下一步：选择链", c.accent, Modifier.fillMaxWidth().height(46.dp)) {
+                    showRoutePicker = false
+                    showChainPicker = true
+                }
+            }
+        }
+
         if (pendingShizukuPrompt) {
             ThemeDialog(
                 visible = true,
@@ -1149,6 +1275,61 @@ fun AppRoot(
 }
 
 /* ---------------- 通用组件 ---------------- */
+
+/**
+ * 路线选择卡片：标题 + 徽标 + 说明，整块可点。
+ *
+ * 用整块可点而不是小圆点，因为这里只有两个选项，
+ * 让用户点哪都能选中，比要求精确点中单选圈可靠。
+ */
+@Composable
+fun RouteOption(
+    c: ArbColors,
+    title: String,
+    badge: String?,
+    desc: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (selected) c.accent.copy(alpha = 0.12f)
+                else if (c.isDark) Color(0x14FFFFFF) else Color(0x0A1E3A5F)
+            )
+            .border(
+                1.dp,
+                if (selected) c.accent.copy(alpha = 0.55f) else c.sub.copy(alpha = 0.20f),
+                RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(14.dp),
+    ) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                if (badge != null) {
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        Modifier.clip(RoundedCornerShape(8.dp))
+                            .background(c.accent.copy(alpha = 0.16f))
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                    ) {
+                        Text(badge, color = c.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier.size(18.dp).clip(CircleShape)
+                        .background(if (selected) c.accent else c.sub.copy(alpha = 0.18f))
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(desc, color = c.sub, fontSize = 10.5.sp, lineHeight = 16.sp)
+        }
+    }
+}
 
 @Composable
 fun ArbCard(
@@ -2214,17 +2395,143 @@ fun ManagerSection(backdrop: Backdrop, c: ArbColors) {
             Spacer(Modifier.height(4.dp))
             Divider(c)
             Spacer(Modifier.height(10.dp))
-            Text("可安装 · 静态支持", color = c.sub, fontSize = 10.5.sp)
-            Spacer(Modifier.height(8.dp))
-            // 横向滚动胶囊，不占纵向空间
-            androidx.compose.foundation.lazy.LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            StaticSupportList(c, installed)
+        }
+    }
+}
+
+/**
+ * 静态管理器支持清单。
+ *
+ * 展开后显示「本机 KMI 有没有对应的 KO」—— 这才是用户真正要判断的事。
+ * 原来的横向胶囊只能放下一个名字，把最关键的 KO 状态藏起来了。
+ */
+@Composable
+fun StaticSupportList(c: ArbColors, installed: Set<String>) {
+    val ctx = LocalContext.current
+    val kernelRelease = remember {
+        runCatching { System.getProperty("os.version") }.getOrNull().orEmpty()
+    }
+    val kmi = remember(kernelRelease) {
+        runCatching { com.Harris.DSH.Arbiter.manager.KsudDetector.kmiFromRelease(kernelRelease) }
+            .getOrNull()
+    }
+    var openPkg by remember { mutableStateOf<String?>(null) }
+
+    val items = remember(installed) {
+        com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.SUPPORTS
+            .filter { it.pkg !in installed }
+    }
+
+    if (items.isEmpty()) {
+        Text("所有支持的管理器都已安装", color = c.sub, fontSize = 11.sp)
+        return
+    }
+
+    val okGreen = Color(0xFF34C759)
+
+    Column(Modifier.fillMaxWidth()) {
+        Text("可安装 · 静态支持", color = c.sub, fontSize = 10.5.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            if (kmi != null) "本机 KMI：$kmi" else "未能识别本机 KMI",
+            color = c.sub.copy(alpha = 0.75f), fontSize = 9.5.sp, fontFamily = KernelFont,
+        )
+        Spacer(Modifier.height(8.dp))
+
+        items.forEach { sup ->
+            val isOpen = openPkg == sup.pkg
+            val state = sup.state
+            val statusColor = when (state) {
+                com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.State.Ready -> okGreen
+                com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.State.KoMissing -> WARN
+                else -> c.sub
+            }
+            // 本机这个 KMI 有没有 KO
+            val localKo = kmi?.let { sup.koByKmi[it] }
+
+            Column(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (c.isDark) Color(0x12FFFFFF) else Color(0x0A1E3A5F))
+                    .border(1.dp, c.sub.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+                    .clickable { openPkg = if (isOpen) null else sup.pkg }
+                    .padding(12.dp)
             ) {
-                items(notInstalled.size) { idx ->
-                    InstallChip(notInstalled[idx].value, c)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        sup.label, color = c.text, fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        state.label, color = statusColor,
+                        fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+                    )
+                }
+
+                if (isOpen) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "版本：${sup.requiredVersion ?: "不限（未验证）"}",
+                        color = c.sub, fontSize = 10.5.sp, fontFamily = KernelFont,
+                    )
+                    if (sup.note.isNotBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            sup.note, color = c.sub.copy(alpha = 0.85f),
+                            fontSize = 10.5.sp, lineHeight = 15.sp,
+                        )
+                    }
+
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        when {
+                            localKo != null -> "本机 KO：$localKo"
+                            sup.koByKmi.isEmpty() -> "本机 KO：这个管理器还没有任何 KO"
+                            else -> "本机 KO：没有 $kmi 对应的版本（已有 ${sup.koByKmi.size} 个 KMI）"
+                        },
+                        color = if (localKo != null) okGreen else WARN,
+                        fontSize = 10.5.sp, lineHeight = 15.sp,
+                    )
+
+                    if (sup.githubUrl != null || sup.mirrorUrl != null) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            sup.githubUrl?.let { url -> SmallLink("GitHub", c) { openUrl(ctx, url) } }
+                            sup.mirrorUrl?.let { url -> SmallLink("镜像", c) { openUrl(ctx, url) } }
+                        }
+                    }
                 }
             }
+            Spacer(Modifier.height(8.dp))
         }
+    }
+}
+
+@Composable
+private fun SmallLink(label: String, c: ArbColors, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(9.dp))
+            .background(c.accent.copy(alpha = 0.13f))
+            .border(1.dp, c.accent.copy(alpha = 0.35f), RoundedCornerShape(9.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
+    ) {
+        Text(label, color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+private fun openUrl(ctx: android.content.Context, url: String) {
+    runCatching {
+        ctx.startActivity(
+            android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
     }
 }
 
