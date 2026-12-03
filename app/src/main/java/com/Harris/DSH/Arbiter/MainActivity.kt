@@ -641,6 +641,12 @@ fun AppRoot(
     var terminalMode by remember { mutableStateOf(TerminalMode.AppShell) }
     // 提权方式选择器（流水线第一步：点「开始提权」→ 弹罗盘选链）
     var showChainPicker by remember { mutableStateOf(false) }
+    // 未授权无线调试时的提示（不跳转，只告知）
+    var pendingShizukuPrompt by remember { mutableStateOf(false) }
+    // 选完链后的免责确认框
+    var showDisclaimer by remember { mutableStateOf(false) }
+    // 确认后要执行的链
+    var pendingChain by remember { mutableStateOf<CveMeta?>(null) }
     // 是否正在执行提权链（驱动首页「正在提权中 / 提权成功 / 管理器已加载」文案）
     var exploiting by remember { mutableStateOf(false) }
     // 提权执行 UI 状态 + 日志流
@@ -840,6 +846,14 @@ fun AppRoot(
                             exploitState = exploitState,
                             exploitLog = exploitLog,
                             onOpenKernel = { showKernelDetail = true },
+                            // 「开始提权」：先查无线调试（Shizuku）授权，未授权就拦住
+                            onStartExploit = {
+                                if (!ShizukuExecutor.hasPermission()) {
+                                    pendingShizukuPrompt = true
+                                } else {
+                                    showChainPicker = true
+                                }
+                            },
                             onRequestShizuku = {
                                 // 跳转 Shizuku 授权申请
                                 (ctx as? android.app.Activity)?.let {
@@ -1272,6 +1286,8 @@ fun HomeTab(
     onRequestShizuku: () -> Unit = {},
     onCancelExploit: () -> Unit = {},
     onBackFromExploit: () -> Unit = {},
+  /** 首页「开始提权」：先查授权，再开轮盘。与 onRequestRoot（终端 su 请求）区分。 */
+  onStartExploit: () -> Unit = {},
   onOpenChainPicker: () -> Unit = {},
 ) {
     // 设备预热门禁：未到硬门槛（8 分钟）禁止开始提权，避免点了之后内核 panic。
@@ -1434,7 +1450,7 @@ fun HomeTab(
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         enabled = warmup.canStart,
                     ) {
-                        onRequestRoot()
+                        onStartExploit()
                     }
                 }
             }
@@ -2579,45 +2595,6 @@ fun TerminalTab(
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                     )
                 }
-            }
-        }
-        /* Arbiter 提权：走我们自己的 UAF 链，不依赖管理器的 su。
-           执行后 SO 会启动 uid=0 的 sh -i，终端直接接管那个 shell，
-           于是终端页和提权链真正衔接起来了。 */
-        if (mode == TerminalMode.AdbShell) {
-            Box(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(c.accent.copy(alpha = 0.12f))
-                    .border(1.dp, c.accent.copy(alpha = 0.4f), RoundedCornerShape(11.dp))
-                    .clickable {
-                        scope.launch {
-                            val cfg = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.Config()
-                            val so = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
-                                .prepareSo(ctx, cfg).getOrNull()
-                            if (so == null) {
-                                TerminalHolder.write(
-                                    "\u001b[31m[Arbiter] SO 部署失败，检查 Shizuku\u001b[0m\r\n".toByteArray()
-                                )
-                                return@launch
-                            }
-                            val ko = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.prepareKo(ctx, cfg)
-                            val offs = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.readOffsets(ctx, cfg)
-                            val cmd = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
-                                .launchCommand(so, offs, ko.absolutePath, cfg, interactive = true)
-                            TerminalHolder.write(
-                                "\u001b[36m[Arbiter] 启动提权链…提权成功后可直接输入 root 命令\u001b[0m\r\n".toByteArray()
-                            )
-                            TerminalHolder.write((cmd + "\n").toByteArray())
-                        }
-                    }
-                    .padding(vertical = 9.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    "⚡ Arbiter 提权（不依赖管理器 su）",
-                    color = c.accent, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold,
-                )
             }
         }
 
