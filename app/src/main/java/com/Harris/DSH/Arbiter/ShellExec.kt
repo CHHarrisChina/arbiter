@@ -268,9 +268,24 @@ object ShizukuExecutor : ShellExecutor {
         sink: (ByteArray) -> Unit,
         onExit: (Int) -> Unit,
     ): Boolean {
-        if (!isBinderOnline()) return false
-        if (!hasPermission()) return false
-        if (remote == null && !ensureBound()) return false
+        // 逐段打日志：ADB 会话失败时必须能定位到具体哪一步
+        if (!isBinderOnline()) {
+            android.util.Log.w("ArbiterShell", "startStream FAIL: binder 未在线（Shizuku 服务没运行）")
+            return false
+        }
+        if (!hasPermission()) {
+            android.util.Log.w("ArbiterShell", "startStream FAIL: 未授权（Shizuku 权限没给）")
+            return false
+        }
+        if (remote == null) {
+            android.util.Log.i("ArbiterShell", "startStream: remote 为空，尝试绑定 UserService…")
+            val ok = ensureBound()
+            android.util.Log.i("ArbiterShell", "startStream: ensureBound=$ok remote=${remote != null}")
+            if (!ok && remote == null) {
+                android.util.Log.w("ArbiterShell", "startStream FAIL: UserService 绑定失败")
+                return false
+            }
+        }
         streamSink = sink
         streamExitSink = onExit
         return runCatching {
@@ -286,8 +301,13 @@ object ShizukuExecutor : ShellExecutor {
                 waited += 40
             }
             // 最后再问一次：即使没活，只要 startStream 没抛异常也算启动指令已下达
-            runCatching { svc.isStreamAlive }.getOrDefault(false)
-        }.getOrDefault(false)
+            val alive = runCatching { svc.isStreamAlive }.getOrDefault(false)
+            android.util.Log.w("ArbiterShell", "startStream FAIL: 轮询 800ms 后仍未活 alive=$alive")
+            alive
+        }.getOrElse { e ->
+            android.util.Log.e("ArbiterShell", "startStream 异常: ${e.message}", e)
+            false
+        }
     }
 
     /** 往 ADB 会话写数据 */
