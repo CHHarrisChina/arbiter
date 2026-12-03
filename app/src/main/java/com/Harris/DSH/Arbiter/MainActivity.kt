@@ -965,99 +965,78 @@ fun AppRoot(
                             onSelect = { meta ->
                                 showChainPicker = false
                                 scope.launch {
-                                    // 虚拟模拟：构造 dry-run 假数据，跑 ChainRunner，日志流到日志区
                                     exploitState = ExploitUiState.Running
                                     exploitLog = emptyList()
+                                    val log = { s: String -> exploitLog = exploitLog + s }
 
-                                    val scanner = object : com.Harris.DSH.Arbiter.chainrunner.ManagerScanner {
-                                        override suspend fun scan(): List<com.Harris.DSH.Arbiter.chainrunner.ManagerCandidate> =
-                                            listOf(
-                                                com.Harris.DSH.Arbiter.chainrunner.ManagerCandidate(
-                                                    "me.weishu.kernelsu", "KernelSU", true, true,
-                                                ),
-                                            )
+                                    // ---- 1. 精确挑表（全等匹配，不用前缀）----
+                                    val isDedicated = meta.id.startsWith("dedicated:")
+                                    val cve = if (isDedicated)
+                                        DEDICATED_METAS.firstOrNull { "dedicated:${it.apk}" == meta.id }?.cve ?: meta.id
+                                    else meta.id
+                                    val platform = if (isDedicated) "violin" else "prague"
+                                    log("→ 目标链：$cve · $platform")
+                                    log("→ 本机内核：${effectiveProfile.kernel}")
+
+                                    val table = com.Harris.DSH.Arbiter.chainrunner.KernelTableStore
+                                        .findExact(ctx, cve, platform, effectiveProfile.kernel)
+                                    if (table == null) {
+                                        log("❌ 没有与内核精确匹配的偏移表")
+                                        log("   清单见「内核识别」→ 精确内核表")
+                                        exploiting = false
+                                        exploitState = ExploitUiState.Idle
+                                        exploitFailReason = ExploitFailReason.PreflightFail
+                                        return@launch
                                     }
-                                    val resolver = object : com.Harris.DSH.Arbiter.chainrunner.SymbolResolver {
-                                        override suspend fun resolve(name: String): Long? = null
-                                        override suspend fun memberOffset(struct: String, member: String): Int? = null
+                                    log("✅ 精确命中：${table.fileName}（${table.fieldCount} 字段）")
+
+                                    // ---- 2. Shizuku 通道（SO 必须 uid=2000）----
+                                    if (!ShizukuExecutor.hasPermission()) {
+                                        log("❌ Shizuku 未授权：SO 无法以 uid=2000 运行")
+                                        exploitState = ExploitUiState.Idle
+                                        exploitFailReason = ExploitFailReason.PreflightFail
+                                        return@launch
                                     }
-                                    val runner = com.Harris.DSH.Arbiter.chainrunner.ChainRunner(
-                                        null, resolver, scanner,
-                                    )
-                                    val listener = com.Harris.DSH.Arbiter.chainrunner.StageListener { _, msg ->
-                                        exploitLog = exploitLog + msg
-                                        kotlinx.coroutines.delay(90)
-                                    }
+                                    log("✅ Shizuku 通道就绪")
 
-                                    // 模拟：偏移表空缺 → 预检失败（防死机）演示
-                                    // 实际接入后，这里用 OffsetCatalog.resolve(kernel) 的真实结果
-                                    val kernel = effectiveProfile.kernel
-                                    val table = com.Harris.DSH.Arbiter.chainrunner.OffsetTable(
-                                        kernel,
-                                        mapOf(
-                                            "init_cred" to 0x1000L,
-                                            "commit_creds" to 0x2000L,
-                                            "selinux_state" to 0x3000L,
-                                        ),
-                                    )
-                                    val frag = com.Harris.DSH.Arbiter.chainrunner.FragmentCheck(
-                                        com.Harris.DSH.Arbiter.chainrunner.FragmentVerdict.Clean,
-                                        0, "slab 状态干净（active=0），可提权",
-                                    )
-
-                                    val spec = com.Harris.DSH.Arbiter.chainrunner.ChainSpec(
-                                        format = 1,
-                                        chainId = "98260-prague-kairos",
-                                        cve = meta.id,
-                                        platform = "prague",
-                                        trigger = "timer-uaf",
-                                        deviceClass = com.Harris.DSH.Arbiter.chainrunner.DeviceClass.Generic,
-                                        koLoad = com.Harris.DSH.Arbiter.chainrunner.KoLoadMode.DirectPatch,
-                                        slideSource = com.Harris.DSH.Arbiter.chainrunner.SlideSource.RbEraseControlledWrite,
-                                        symResolution = com.Harris.DSH.Arbiter.chainrunner.SymResolution.Dynamic,
-                                        execEnv = com.Harris.DSH.Arbiter.chainrunner.ExecEnv.AdbShell,
-                                        calibration = com.Harris.DSH.Arbiter.chainrunner.CalibrationSpec(false, null),
-                                        exploit = com.Harris.DSH.Arbiter.chainrunner.ExploitSpec(
-                                            "libexploit.so", "/data/local/tmp/arbiter/exploit",
-                                        ),
-                                        ko = com.Harris.DSH.Arbiter.chainrunner.KoSpec(
-                                            com.Harris.DSH.Arbiter.chainrunner.KoInject.SymbolPatch, "offsets.conf",
-                                        ),
-                                        managers = mapOf(
-                                            "me.weishu.kernelsu" to
-                                                com.Harris.DSH.Arbiter.chainrunner.ManagerSpec("kernelsu.ko", "3.3.1"),
-                                        ),
-                                        env = mapOf("PRAGUE_NO_SHELL" to "1"),
-                                        judge = com.Harris.DSH.Arbiter.chainrunner.JudgeSpec(
-                                            success = listOf("KSU_LOAD_PASS"),
-                                        ),
-                                    )
-
-                                    val result = runner.run(
-                                        spec,
-                                        com.Harris.DSH.Arbiter.chainrunner.RunMode.DryRun,
-                                        kernel, table, frag,
-                                        com.Harris.DSH.Arbiter.chainrunner.KoRoute.StaticKo,
-                                        listener,
-                                    )
-
-                                    exploitLog = exploitLog + "—— 模拟完成：${result.message} ——"
-                                    exploiting = result.success
-                                    exploitState = ExploitUiState.Done
-                                    // 结果映射：成功→成功动效，失败→失败弹窗
-                                    if (result.success) {
-                                        showSuccessEffect = true
-                                    } else {
-                                        exploitFailReason = when (result.stage) {
-                                            com.Harris.DSH.Arbiter.chainrunner.ChainStage.Preflight ->
-                                                ExploitFailReason.PreflightFail
-                                            com.Harris.DSH.Arbiter.chainrunner.ChainStage.ManagerScan ->
-                                                ExploitFailReason.KoFail
-                                            com.Harris.DSH.Arbiter.chainrunner.ChainStage.Trigger ->
-                                                ExploitFailReason.Miss
-                                            else -> ExploitFailReason.ExploitFail
+                                    // ---- 3. 准备资产（SO 走 nativeLibraryDir，不落 TMP）----
+                                    val cfg = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.Config()
+                                    val soPath = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
+                                        .prepareSo(ctx, cfg).getOrElse { e ->
+                                            log("❌ SO 部署失败：${e.message}")
+                                            exploitState = ExploitUiState.Idle
+                                            exploitFailReason = ExploitFailReason.ExploitFail
+                                            return@launch
                                         }
-                                    }
+                                    log("✅ SO：$soPath")
+                                    val koFile = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.prepareKo(ctx, cfg)
+                                    log("✅ KO：${koFile.name}")
+                                    val offsets = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
+                                        .readOffsets(ctx, cfg)
+
+                                    // ---- 4. 跑链（日志流式推到首页下方日志区）----
+                                    val cmd = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
+                                        .launchCommand(soPath, offsets, koFile.absolutePath, cfg)
+                                    log("→ 启动提权链…")
+                                    val started = ExploitRunner.start(
+                                        onLine = { line -> exploitLog = exploitLog + line },
+                                        onExit = { code ->
+                                            scope.launch {
+                                                exploitLog = exploitLog + "→ 进程退出 code=$code"
+                                                // 判据：不看退出码，看模块是否真进内核
+                                                val loaded = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.verify()
+                                                exploitLog = exploitLog + if (loaded)
+                                                    "✅ KO 已加载（/proc/modules 已确认）"
+                                                else "❌ KO 未加载"
+                                                exploiting = loaded
+                                                exploitState = ExploitUiState.Done
+                                                if (loaded) showSuccessEffect = true
+                                                else exploitFailReason = ExploitFailReason.KoFail
+                                            }
+                                        },
+                                    )
+                                    if (!started) log("❌ 无法建立 shell 会话")
+                                    else ExploitRunner.exec(cmd)
                                 }
                             },
                         )
