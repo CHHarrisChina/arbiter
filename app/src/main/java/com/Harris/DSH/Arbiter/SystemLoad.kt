@@ -262,11 +262,11 @@ fun readinessOf(profile: DeviceProfile, inProgress: Boolean = false): Pair<List<
             //   已安装 = APK 装着（弱证据，重启后可能没 root）
             //   已加载 = 内核模块在跑（强证据，RootEvidence 已确认）
             // 之前统一写「管理器已加载」，导致刷掉 root 后仍显示已加载，与事实不符。
-            "root 管理器", profile.managerInstalled, 0.20f,
+            "root 管理器", (ev?.isRooted == true) && profile.managerInstalled, 0.20f,
             if (ev?.isRooted == true) "内核模块已加载，管理器可接管授权"
             else "APK 已安装，但内核模块未加载（重启后可能已失效）",
-            okLabel = if (ev?.isRooted == true) "已加载" else "已安装",
-            pendingLabel = "未安装",
+            okLabel = "已加载",
+            pendingLabel = if (profile.managerInstalled) "已安装·未加载" else "未安装",
             inProgress = inProgress && rootOk && !profile.managerInstalled,
         ),
     )

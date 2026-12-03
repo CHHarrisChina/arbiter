@@ -373,12 +373,15 @@ object DeviceProbe {
         if (kv != null && !inRange(kv, meta.kernelRange)) {
             return ChainState.Unsupported
         }
-        // 4/5. 范围内：按「是否有本机内核的偏移表」判断是否真正可用
-        val chainDir = CVE_CHAIN_DIR[meta.id]
-        if (chainDir != null) {
-            val match = runCatching { ProfileManager.match(ctx, chainDir, kernelStr) }.getOrNull()
-            if (match?.kind == MatchKind.Exact) return ChainState.Ready
-        }
+        // 4/5. 范围内：按「是否有本机内核的精确偏移表」判断是否真正可用。
+        // 表现在由 KernelTableStore 管理（files/chains/<CVE>/<platform>/），
+        // 不再用旧的 ProfileManager（assets/chains/<chain>/profiles/）——
+        // 那是迁移前的路径，导致表明明存在却一直显示「未适配」。
+        val exact = runCatching {
+            com.Harris.DSH.Arbiter.chainrunner.KernelTableStore
+                .findExact(ctx, meta.id, "prague", kernelStr)
+        }.getOrNull()
+        if (exact != null) return ChainState.Ready
         return ChainState.NotPorted
     }
 
