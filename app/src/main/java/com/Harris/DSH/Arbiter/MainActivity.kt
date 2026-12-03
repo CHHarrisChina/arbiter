@@ -3677,28 +3677,37 @@ fun KernelDetailPage(
 
         Spacer(Modifier.height(16.dp))
 
-        /* 精确内核表（按漏洞 × 平台分组）
-           动态扫描 files/chains/<CVE>/<platform>/ 下的 .conf，
-           新增表只需丢文件进目录，UI 自动出现，不用改代码。 */
-        val tableGroups = remember(profile.kernel) {
+        /* 精确内核表（仅通用链）
+           - 只列 allowImageParser=true 的链：玄戒 O1 的表写死在 SO 内，不归这里管
+           - 不显示平台代号（prague 是 K90 Max 的内部名，对用户无意义）
+           - 单行收起，点击展开 */
+        val allTableGroups = remember(profile.kernel) {
             runCatching {
                 com.Harris.DSH.Arbiter.chainrunner.KernelTableStore.listAll(ctx)
             }.getOrDefault(emptyMap())
         }
-        tableGroups.forEach { (key, tables) ->
-            val (cve, platform) = key
-            CollapsibleCard(
-                backdrop = backdrop, c = c,
-                title = "$cve · $platform",
-                subtitle = if (tables.isEmpty()) "无表 · 可导入 boot.img 生成"
-                else "${tables.size} 张 · ${tables.count { it.release == profile.kernel }} 匹配本机",
-                initiallyExpanded = tables.any { it.release == profile.kernel },
-            ) {
+        val genericGroups = allTableGroups.filterKeys { (cve, platform) ->
+            com.Harris.DSH.Arbiter.chainrunner.ChainCatalog.CHAINS.any {
+                it.cve == cve && it.platform == platform && it.allowImageParser
+            }
+        }
+        val totalTables = genericGroups.values.sumOf { it.size }
+        val matchedTables = genericGroups.values.flatten().count { it.release == profile.kernel }
+
+        CollapsibleCard(
+            backdrop = backdrop, c = c,
+            title = "精确内核表",
+            subtitle = "$totalTables 张 · $matchedTables 匹配本机 · 点击展开",
+            initiallyExpanded = false,
+        ) {
+            genericGroups.forEach { (key, tables) ->
+                val cve = key.first
+                Text(cve, color = c.sub, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                Spacer(Modifier.height(6.dp))
                 if (tables.isEmpty()) {
                     Text(
-                        "该目录为空。可用下方「内核镜像解析」导入 boot.img 生成，"
-                            + "或直接把 .conf 放进 files/chains/$cve/$platform/",
-                        color = c.sub, fontSize = 10.5.sp, lineHeight = 15.sp,
+                        "无表 · 可用下方「内核镜像解析」导入 boot.img 生成",
+                        color = c.sub.copy(alpha = 0.65f), fontSize = 10.5.sp, lineHeight = 15.sp,
                     )
                 } else {
                     tables.forEachIndexed { i, t ->
@@ -3735,11 +3744,9 @@ fun KernelDetailPage(
                         }
                     }
                 }
+                Spacer(Modifier.height(12.dp))
             }
-            Spacer(Modifier.height(12.dp))
         }
-
-        Spacer(Modifier.height(4.dp))
 
         Spacer(Modifier.height(16.dp))
 
