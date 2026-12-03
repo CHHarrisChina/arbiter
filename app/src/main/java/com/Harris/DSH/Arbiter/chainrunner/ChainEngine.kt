@@ -49,10 +49,25 @@ object ChainEngine {
         val soAssetName: String = "libchain.so",
         val soSha256: String? = null,
         val koAssetName: String = "kernelsu-prague.ko",
-        val offsetsAssetName: String = "offsets.conf",
+        val offsetsAssetName: String = "k90max-os4-406.conf",
         /** 默认走 nativeLibraryDir，避开 TMP。 */
         val location: SoLocation = SoLocation.NativeLib,
         val dynamic: Boolean = true,
+        /**
+         * 专用链 id（平台-CVE），决定 KO 落到哪个独立目录。
+         *
+         * 不用通用 KO 区：随包携带的 KO 都是针对某条链魔改的，
+         * 与「管理器自己编的通用 KO」混放会导致加载后崩内核。
+         */
+        val chainId: String = "prague-98260",
+        /**
+         * 直接给出偏移表全文。
+         *
+         * 非空时优先于 assets 里那份固定基线 —— 这是「从多张表里挑对的那一张」的落点。
+         * 挑表由 [KernelTableStore.findExact] 负责，内容由调用方喂进来；
+         * 不加这个字段的话，无论挑中哪张表，实际加载的永远是 assets 里的默认表。
+         */
+        val offsetsText: String? = null,
     )
 
     data class Outcome(
@@ -73,20 +88,23 @@ object ChainEngine {
      * @return 可执行的绝对路径
      */
     fun prepareSo(ctx: Context, cfg: Config): Result<String> = runCatching {
-        val local = ensureLocalCopy(ctx, cfg)
-
         when (cfg.location) {
             SoLocation.NativeLib -> {
-                // 直接指向已解压的 .so（需要 extractNativeLibs=true）
+                // 直接用系统解压出来的原生库。
+                // 不能先 ensureLocalCopy —— SO 在 jniLibs 里（打包成 lib/arm64-v8a/），
+                // assets 里没有同名文件，那一步必然 FileNotFoundException，
+                // 表现出来就是「SO 准备失败」。
                 val dir = ctx.applicationInfo.nativeLibraryDir
                 val candidate = File(dir, cfg.soAssetName)
                 require(candidate.exists()) {
-                    "nativeLibraryDir 里没有 ${cfg.soAssetName}（检查 extractNativeLibs=true）"
+                    "nativeLibraryDir 里没有 ${cfg.soAssetName}（检查 useLegacyPackaging=true）"
                 }
                 candidate.absolutePath
             }
 
             SoLocation.ShellTmp -> {
+                // 只有走 TMP 兜底时才需要本地副本
+                val local = ensureLocalCopy(ctx, cfg)
                 val remote = "$TMP_DIR/$SO_NAME"
                 // 只写一次：尺寸 + 哈希都一致就跳过
                 if (!remoteMatches(remote, local)) {
@@ -162,8 +180,9 @@ object ChainEngine {
      * 路径通过 `KSU_MODULE` 环境变量传给 SO（源码 L5442-5447 已支持）。
      */
     fun prepareKo(ctx: Context, cfg: Config): File {
-        val dir = File(ctx.filesDir, "chain").apply { mkdirs() }
-        val ko = File(dir, cfg.koAssetName)
+        // 专用链魔改 KO 放独立空间：files/ko/dedicated/<chainId>/
+        // 不与通用管理器的 KO（files/ko/generic/<pkg>/<kmi>/）混在一起
+        val ko = KoStore.dedicatedKo(ctx, cfg.chainId, cfg.koAssetName)
         if (!ko.exists() || ko.length() == 0L) {
             ctx.assets.open(cfg.koAssetName).use { input ->
                 ko.outputStream().use { out -> input.copyTo(out) }
@@ -175,8 +194,12 @@ object ChainEngine {
     }
 
     /** 读取偏移表文本（走 env 传给 SO，不落盘）。 */
-    fun readOffsets(ctx: Context, cfg: Config): String =
-        ctx.assets.open(cfg.offsetsAssetName).bufferedReader().use { it.readText() }
+    fun readOffsets(ctx: Context, cfg: Config): String {
+        // 优先用调用方按内核精确挑出来的那份；
+        // 只有没喂的时候才回落到 assets 里的固定基线表
+        cfg.offsetsText?.let { return it }
+        return ctx.assets.open(cfg.offsetsAssetName).bufferedReader().use { it.readText() }
+    }
 
     /**
      * 生成启动 SO 的命令。
@@ -202,15 +225,39 @@ object ChainEngine {
          */
         interactive: Boolean = false,
     ): String {
-        val env = mutableMapOf(
-            "ARB_OFFSETS_TEXT" to quote(offsetsText),
-            "KSU_MODULE" to quote(koPath),
+        // ── 三种通道的差异，必须同时兼容 ──
+        //  · Stellar 是真 PTY：行规程逐行提交、**会回显输入**、单行受 MAX_CANON(~4096) 限制
+        //  · Shevery 是 pipe：无行规程，按 \n 切分，**引号未闭合的跨行语句会被拆碎**
+        //  · Shizuku 是推送式管道桥：writeStream 分块可能切在任意位置
+        //
+        // 所以命令不能是「一条跨行语句」，必须拆成**多条各自完整的短语句**：
+        // pipe 逐行执行、PTY 逐行提交、分块写入也切不断语句边界。
+        val b64 = android.util.Base64.encodeToString(
+            offsetsText.toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP,
         )
-        if (!interactive) env["PRAGUE_NO_SHELL"] = "1"
-        if (cfg.dynamic) env["ARB_SKIP_KO"] = "1"
-        val prefix = env.entries.joinToString(" ") { "${it.key}=${it.value}" }
+
+        val sb = StringBuilder()
+        // PTY 会回显所有输入；不关掉的话这 3KB base64 会刷满日志。
+        // pipe 下没有 tty，stty 会失败，用 2>/dev/null 吞掉即可。
+        sb.append("stty -echo 2>/dev/null\n")
+
+        // 分块累计：每行 ≤ 400 字节，且都是完整语句
+        sb.append("ARB_B64=''\n")
+        for (chunk in b64.chunked(400)) {
+            sb.append("ARB_B64=\"\$ARB_B64\"'").append(chunk).append("'\n")
+        }
+        sb.append("export ARB_OFFSETS_TEXT=\"\$(printf %s \"\$ARB_B64\" | base64 -d)\"\n")
+        sb.append("unset ARB_B64\n")
+
+        // 动态路线下 SO 不加载 KO，就不要传一个不存在的路径进去
+        if (!cfg.dynamic) sb.append("export KSU_MODULE=").append(quote(koPath)).append("\n")
+        if (!interactive) sb.append("export PRAGUE_NO_SHELL=1\n")
+        if (cfg.dynamic) sb.append("export ARB_SKIP_KO=1\n")
+
         // 不再 cd 到 TMP：SO 用绝对路径，工作目录无所谓
-        return "env $prefix '$soPath' --run"
+        sb.append(quote(soPath)).append(" --run")
+        return sb.toString()
     }
 
     /**
@@ -235,7 +282,11 @@ object ChainEngine {
      * 独立验证（不信退出码）。
      */
     fun verify(): Boolean = ChainSession.parseVerify(
-        ShizukuExecutor.exec(ChainSession.verifyCommand(), 20_000)
+        // 必须用与终端一致的通道。原来硬走 ShizukuExecutor，
+        // 在 Shevery 场景（Shizuku 服务不存在）会恒为 false，把成功报成失败。
+        com.Harris.DSH.Arbiter.TerminalModes
+            .executorFor(com.Harris.DSH.Arbiter.TerminalMode.AdbShell)
+            .exec(ChainSession.verifyCommand(), 20_000)
     )
 
     // ---------------- 工具 ----------------

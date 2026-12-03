@@ -64,6 +64,25 @@ object SheveryExecutor {
     }
 }
 
+/**
+ * Shevery 的一次性执行器。
+ *
+ * 走官方 `execFast`：单次 Parcel 交易、有界输出、带退出码，
+ * **不需要绑定 UserService**（Shevery 的 Shizuku 存根不实现 `bindUserService`）。
+ */
+object SheveryShellExecutor : ShellExecutor {
+    override val kind = ShellKind.AdbShell
+
+    override fun exec(cmd: String, timeoutMs: Long): String = try {
+        val res = com.hamondev.shevery.api.SheveryPrivilege
+            .execFast(arrayOf("sh", "-c", cmd))
+        if (res.timedOut) "[超时]"
+        else res.outputText.trim().ifBlank { "(无输出)" }
+    } catch (e: Throwable) {
+        "Shevery 执行失败: ${e.message}"
+    }
+}
+
 /* ---------------- 实现 1：应用自身 shell ---------------- */
 
 object AppShellExecutor : ShellExecutor {
@@ -453,12 +472,24 @@ enum class TerminalMode(
 }
 
 object TerminalModes {
+    /**
+     * 一次性命令的执行器。
+     *
+     * **必须和终端走同一条通道**，否则会出现「终端里 `id` 是 uid=2000、
+     * 提权流程却提示没授权」这种自相矛盾的状态。
+     * 顺序与 ShellRouter 保持一致：Stellar → Shevery → Shizuku。
+     */
     fun executorFor(mode: TerminalMode): ShellExecutor = when (mode) {
         TerminalMode.AppShell -> AppShellExecutor
-        // 一次性执行（日志视图用）：Stellar 的 exec 最直接，没有再退回 Shizuku
-        TerminalMode.AdbShell ->
-            if (runCatching { StellarExecutor.hasPermission() }.getOrDefault(false)) StellarExecutor
-            else ShizukuExecutor
+        TerminalMode.AdbShell -> when {
+            runCatching {
+                com.Harris.DSH.Arbiter.shell.StellarShell.isAvailable()
+            }.getOrDefault(false) -> StellarExecutor
+            runCatching {
+                com.Harris.DSH.Arbiter.shell.SheveryShell.isAvailable()
+            }.getOrDefault(false) -> SheveryShellExecutor
+            else -> ShizukuExecutor
+        }
         TerminalMode.Root -> RootExecutor
     }
 

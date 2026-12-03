@@ -177,11 +177,21 @@ object TerminalHolder {
     private fun startReader(h: PrivilegedShell.Handle) {
         reader = Thread {
             val buf = ByteArray(8 * 1024)
+            // 本地 sh 用 `sh -i` 启动以拿到提示符，但管道不是 tty，
+            // mksh 会固定吐两条警告。它们不是错误，只是启动噪声，
+            // 直接给用户看会以为终端坏了 —— 只在前几个 chunk 里过滤掉。
+            var filterBudget = 6
             try {
                 while (alive) {
                     val n = h.input.read(buf)
                     if (n <= 0) break
-                    outputSink?.invoke(buf.copyOf(n))
+                    var chunk = buf.copyOf(n)
+                    if (filterBudget > 0 && mode == TerminalMode.AppShell) {
+                        filterBudget--
+                        chunk = stripTtyNoise(chunk)
+                    }
+                    if (chunk.isEmpty()) continue
+                    outputSink?.invoke(chunk)
                 }
             } catch (_: Throwable) {
                 // 会话被主动关闭，read 会抛 IOException，属正常
@@ -198,6 +208,31 @@ object TerminalHolder {
             it.start()
         }
     }
+
+    /**
+     * 回显用户输入的命令。
+     *
+     * Stellar 是真 PTY，shell 自己会回显；本地 sh 和 Shevery 都是 pipe，
+     * 没有行规程就没有 echo，不回显的话屏幕上只有结果、看不到自己发了什么。
+     */
+    fun echoCommand(cmd: String) {
+        if (providerLabel.contains("Stellar", ignoreCase = true)) return
+        emit("\r\n\u001b[36m\$ $cmd\u001b[0m\r\n")
+    }
+
+    /** 去掉本地 shell 在无 tty 环境下的启动噪声。 */
+    private fun stripTtyNoise(raw: ByteArray): ByteArray {
+        var s = String(raw, Charsets.UTF_8)
+        for (noise in TTY_NOISE) {
+            s = s.replace("$noise\r\n", "").replace("$noise\n", "").replace(noise, "")
+        }
+        return s.toByteArray(Charsets.UTF_8)
+    }
+
+    private val TTY_NOISE = listOf(
+        "sh: can't find tty fd: No such device or address",
+        "sh: warning: won't have full job control",
+    )
 
     private fun emit(text: String) {
         outputSink?.invoke(text.toByteArray())

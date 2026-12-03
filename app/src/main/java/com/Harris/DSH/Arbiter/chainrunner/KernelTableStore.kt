@@ -125,18 +125,45 @@ object KernelTableStore {
     }
 
     /**
-     * 首次启动时把 assets 里的基线表铺到对应 CVE 目录。
+     * 首次启动时把 assets 里的所有表铺到对应 CVE 目录。
      *
-     * 目前 assets 里只有 98260/prague 的表，其余 CVE 目录为空（等生成或导入）。
+     * 必须**扫描目录**而不是硬编码单个文件名：
+     * 以前写死 `offsets.conf` 一份，后来往 assets 里加的表永远不会出现在 App 里，
+     * 表现为「明明打包了 3 张表，内核精确表页面只有 1 张」。
+     *
+     * 落盘时统一加 `builtin-` 前缀，便于区分随包基线与用户导入的表。
      */
     fun seedFromAssets(ctx: Context) {
-        // 98260 / prague：随 App 打包的那份
-        val target = dirFor(ctx, "CVE-2026-98260", "prague")
-        if (target.listFiles { f -> f.name.endsWith(".conf") }?.isEmpty() != false) {
-            runCatching {
-                ctx.assets.open("chains/98260/prague/offsets.conf").use { input ->
-                    File(target, "builtin-6.12.69-android16-6.conf").outputStream().use {
-                        input.copyTo(it)
+        for ((cve, assetDir) in com.Harris.DSH.Arbiter.CVE_CHAIN_DIR) {
+            val platforms = runCatching { ctx.assets.list("chains/$assetDir").orEmpty() }
+                .getOrDefault(emptyArray())
+            for (plat in platforms) {
+                val target = dirFor(ctx, cve, plat)
+                val confs = runCatching {
+                    ctx.assets.list("chains/$assetDir/$plat").orEmpty()
+                }.getOrDefault(emptyArray())
+                    .filter { it.endsWith(".conf", ignoreCase = true) }
+
+                val seeded = mutableSetOf<String>()
+                for (name in confs) {
+                    val destName = "builtin-$name"
+                    seeded += destName
+                    val dest = File(target, destName)
+                    // 总是覆盖：目标是 builtin-* 前缀，只属于随包基线，
+                    // 不会碰到用户自己导入的表（那些不带这个前缀）。
+                    // 用「已存在就跳过」会导致换了 APK 之后盘上仍是旧表 —— 这里踩过。
+                    runCatching {
+                        ctx.assets.open("chains/$assetDir/$plat/$name").use { input ->
+                            dest.outputStream().use { out -> input.copyTo(out) }
+                        }
+                    }
+                }
+                // 清掉 assets 里已经没有的内置表。
+                // 否则改名或删表之后，旧文件会一直留在盘上，
+                // 表现就是「打包了 3 张，App 里显示 4 张」。
+                runCatching {
+                    target.listFiles { f -> f.name.startsWith("builtin-") }?.forEach { old ->
+                        if (old.name !in seeded) old.delete()
                     }
                 }
             }

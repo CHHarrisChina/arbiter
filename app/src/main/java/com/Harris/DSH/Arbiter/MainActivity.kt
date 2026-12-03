@@ -56,6 +56,7 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -657,6 +658,20 @@ fun AppRoot(
     var showRoutePicker by remember { mutableStateOf(false) }
     // KO 加载路线：true = 动态（管理器 late-load），false = 静态（SO 自己 finit_module）
     var execDynamic by remember { mutableStateOf(true) }
+    // 本次提权指定的管理器包名。设备上可能装了多个管理器，
+    // 后续 App 层执行 KO 加载 / late-load 时只能有一个，必须由用户明确。
+    var execManager by remember { mutableStateOf<String?>(null) }
+
+    // ── 两阶段流程 ──
+    // 第一次（选链）只做前置检查，第二次点「开始提权」才真正跑 SO。
+    // 这样用户能先看清「表对不对、通道通不通、SO/KO 在不在」，再决定要不要动内核。
+    var selectedChain by remember { mutableStateOf<CveMeta?>(null) }
+    // true = 这次罗盘回调要真正执行（由「开始提权」置位）
+    var executeMode by remember { mutableStateOf(false) }
+    var preflightDone by remember { mutableStateOf(false) }
+    var preflightOk by remember { mutableStateOf(false) }
+    // doSelect 定义在罗盘调用处（更后面），按钮需要通过它二次触发
+    var doSelectRef: ((CveMeta) -> Unit)? = null
     // 确认后要执行的链
     var pendingChain by remember { mutableStateOf<CveMeta?>(null) }
     // 是否正在执行提权链（驱动首页「正在提权中 / 提权成功 / 管理器已加载」文案）
@@ -848,9 +863,13 @@ fun AppRoot(
                         if (!animationsOn) {
                             fadeIn(tween(1)) togetherWith fadeOut(tween(1))
                         } else {
-                            // 纯淡入淡出：不做位移，减少切页时两页叠加渲染玻璃的负担
-                            fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
-                                fadeOut(tween(110, easing = LinearEasing))
+                            // 纯淡入淡出 + 禁用尺寸动画。
+                            // AnimatedContent 默认会用 spring 动画化容器尺寸，而两页高度差极大
+                            // （首页是整页竖向滚动），逐帧重新测量就是「切页卡一下」的根源。
+                            (
+                                fadeIn(tween(170, easing = FastOutSlowInEasing)) togetherWith
+                                    fadeOut(tween(110, easing = LinearEasing))
+                            ).using(null)
                         }
                     },
                     modifier = Modifier.fillMaxSize().zIndex(if (terminalVisible) 0f else 1f),
@@ -863,15 +882,23 @@ fun AppRoot(
                             exploitState = exploitState,
                             exploitLog = exploitLog,
                             onOpenKernel = { showKernelDetail = true },
-                            // 「开始提权」：鉴权 → 免责 → 选路线 → 罗盘选链
+                            // 「开始提权」：两阶段
+                            //   还没选链 → 鉴权 → 免责 → 路线 → 罗盘（只做前置检查）
+                            //   已经选链 → 直接执行
                             onStartExploit = {
-                                if (!com.Harris.DSH.Arbiter.shell.ShellRouter.hasAny()) {
-                                    // 任意一家无线调试软件（Stellar / Shevery / Shizuku）都算数
-                                    pendingShizukuPrompt = true
-                                } else if (!disclaimerAccepted) {
-                                    showDisclaimer = true
-                                } else {
-                                    showRoutePicker = true
+                                val picked = selectedChain
+                                when {
+                                    !com.Harris.DSH.Arbiter.shell.ShellRouter.hasAny() ->
+                                        pendingShizukuPrompt = true
+
+                                    picked != null -> {
+                                        executeMode = true
+                                        doSelectRef?.invoke(picked)
+                                    }
+
+                                    !disclaimerAccepted -> showDisclaimer = true
+
+                                    else -> showRoutePicker = true
                                 }
                             },
                             onRequestShizuku = {
@@ -894,7 +921,18 @@ fun AppRoot(
                             onBackFromExploit = {
                                 // 提权完成返回：回 Idle，刷新状态
                                 exploitState = ExploitUiState.Idle
-                            }
+                            },
+                            selectedChain = selectedChain,
+                            routeText = if (execDynamic) "动态 late-load" else "静态 finit_module",
+                            managerText = execManager?.let { pk ->
+                                com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.find(pk)?.label ?: pk
+                            } ?: "未指定管理器",
+                            preflightDone = preflightDone,
+                            preflightOk = preflightOk,
+                            onEditSelection = {
+                                // 点配置条 = 重新打开罗盘换链（路线可回到首页重新选）
+                                showChainPicker = true
+                            },
                         )
                         1 -> ExploitTab(
                             backdrop, c, effectiveProfile, permState,
@@ -989,20 +1027,196 @@ fun AppRoot(
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        ChainCompass(
-                            metas = CVE_METAS,
-                            states = effectiveProfile.chainStates,
-                            notes = effectiveProfile.chainNotes,
-                            dedicated = DEDICATED_METAS,
-                            kernelRelease = effectiveProfile.kernel,
-                            c = c,
-                            onSelect = { meta ->
+                        // 选链/执行回调：提到 ChainCompass 之前定义，
+                        // 这样「开始提权」按钮也能复用它（第二次点击才真正执行）
+                        val doSelect: (CveMeta) -> Unit = select@ { meta ->
                                 showChainPicker = false
+                                selectedChain = meta
+
+                                if (!executeMode) {
+                                    // ── 第一阶段：前置检查。不启动 SO，不碰内核状态 ──
+                                    scope.launch {
+                                        tab = 0
+                                        exploitState = ExploitUiState.Idle
+                                        exploitLog = emptyList()
+                                        preflightDone = false
+                                        preflightOk = false
+                                        val p: (String) -> Unit = { exploitLog = exploitLog + it }
+
+                                        p("→ 目标链：${meta.id}")
+                                        p("→ 本机内核：${effectiveProfile.kernel}")
+                                        p(
+                                            "→ 路线：" + (if (execDynamic) "动态 · 管理器 late-load"
+                                            else "静态 · SO finit_module")
+                                        )
+                                        p("→ 管理器：${execManager ?: "未指定（KO 可能需要手工加载）"}")
+
+                                        val isDed = meta.id.startsWith("dedicated:")
+                                        val cveId = if (isDed)
+                                            DEDICATED_METAS.firstOrNull { "dedicated:${it.apk}" == meta.id }?.cve
+                                                ?: meta.id
+                                        else meta.id
+                                        val plat = if (isDed) "violin" else "prague"
+
+                                        val tbl = runCatching {
+                                            com.Harris.DSH.Arbiter.chainrunner.KernelTableStore
+                                                .findExact(ctx, cveId, plat, effectiveProfile.kernel)
+                                        }.getOrNull()
+                                        if (tbl == null) {
+                                            p("❌ 没有与内核精确匹配的偏移表")
+                                            p("   清单见「内核识别」→ 精确内核表")
+                                            preflightDone = true
+                                            return@launch
+                                        }
+                                        p("✅ 偏移表：${tbl.fileName}（${tbl.fieldCount} 字段）")
+
+                                        // direct_bootid_parent 无法从镜像推导（依赖 sysctl_bootid 的
+                                        // rb_node 布局），必须按 release 实测提供。缺它的表 SO 会直接
+                                        // 拒绝运行（OFFSETS_FAIL reason=missing_field），所以在这一步就拦住。
+                                        val tblText = runCatching {
+                                            java.io.File(tbl.path).readText()
+                                        }.getOrNull().orEmpty()
+                                        if (!tblText.contains("direct_bootid_parent")) {
+                                            p("❌ 该表缺 direct_bootid_parent")
+                                            p("   这个字段依赖 sysctl_bootid 的 rb_node 布局，无法从镜像推导")
+                                            p("   当前 release：${tbl.release}")
+                                            p("   换用已实测过该字段的表（本机那份 406 已补全）")
+                                            preflightDone = true
+                                            return@launch
+                                        }
+
+                                        val sh = com.Harris.DSH.Arbiter.shell.ShellRouter.pick()
+                                        if (sh == null) {
+                                            p("❌ 没有可用的无线调试通道")
+                                            preflightDone = true
+                                            return@launch
+                                        }
+                                        p("✅ 通道：${sh.label}")
+
+                                        val pfCfg = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.Config(
+                                            dynamic = execDynamic,
+                                            // 专用链的 KO 落到独立目录，不跟通用 KO 混
+                                            chainId = "$plat-" + cveId.substringAfterLast('-'),
+                                            // 把挑中的那张表的内容带进来，否则永远加载默认基线表
+                                            offsetsText = runCatching {
+                                                java.io.File(tbl.path).readText()
+                                            }.getOrNull(),
+                                        )
+                                        val soP = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
+                                            .prepareSo(ctx, pfCfg).getOrElse { e ->
+                                                p("❌ SO 准备失败：${e.message}")
+                                                preflightDone = true
+                                                return@launch
+                                            }
+                                        p("✅ SO：$soP")
+
+                                        if (execDynamic) {
+                                            // 动态路线由管理器的 ksud 自己加载 KO，
+                                            // 我们在本机准备一份既没用、也不能替代管理器那份
+                                            p("✅ KO：动态路线由管理器 late-load，不使用本机 KO")
+                                        } else {
+                                            val koR = runCatching {
+                                                com.Harris.DSH.Arbiter.chainrunner.ChainEngine
+                                                    .prepareKo(ctx, pfCfg)
+                                            }.getOrElse { e ->
+                                                p("❌ KO 解压失败：${e.message}")
+                                                preflightDone = true
+                                                return@launch
+                                            }
+                                            p("✅ KO：${koR.name}（${koR.length()} 字节）")
+                                            p("   路径：ko/dedicated/${pfCfg.chainId}/${koR.name}")
+
+                                            // KO 与版本强绑定：新版管理器会校验模块版本，
+                                            // 版本不符会被直接拒绝（提示需要更新内核），所以提前拦。
+                                            val mgrPkg = execManager
+                                            if (mgrPkg != null) {
+                                                val need = com.Harris.DSH.Arbiter.manager
+                                                    .StaticManagerCatalog.find(mgrPkg)?.requiredVersion
+                                                val actual = runCatching {
+                                                    ctx.packageManager
+                                                        .getPackageInfo(mgrPkg, 0).versionName
+                                                }.getOrNull()
+                                                if (!need.isNullOrBlank() && actual != null &&
+                                                    !actual.trim().startsWith(need.trim())
+                                                ) {
+                                                    p("❌ 管理器版本不符：KO 要求 v$need，已装 v$actual")
+                                                    p("   版本不符会被管理器拒绝（提示需要更新内核）")
+                                                    preflightDone = true
+                                                    return@launch
+                                                }
+                                                p("✅ 管理器版本：v${actual ?: "未知"}（KO 要求 v${need ?: "不限"}）")
+                                            }
+                                        }
+                                        p("")
+                                        p("✅ 前置检查通过 —— 再点「开始提权」执行")
+                                        preflightOk = true
+                                        preflightDone = true
+                                    }
+                                    return@select
+                                }
+
+                                // ── 第二阶段：真正执行（用户第二次点了「开始提权」）──
+                                executeMode = false
                                 pendingChain = meta
                                 scope.launch {
+                                    // 回到首页：日志卡在那里（exploitState 非 Idle 时自动顶掉提权链卡片）。
+                                    // 不切回来的话用户看不到 SO 的任何输出。
+                                    tab = 0
                                     exploitState = ExploitUiState.Running
-                                    exploitLog = emptyList()
-                                    val log = { s: String -> exploitLog = exploitLog + s }
+                                    // 保留前置检查的日志，执行日志接在后面
+                                    exploitLog = exploitLog + "──── 开始执行 ────"
+
+                                    // 每次提权都留一份日志到私有沙盒 files/exploit-logs/，
+                                    // 事后可回溯（用户要求）。头几行写清楚这次的环境。
+                                    val logFile = runCatching {
+                                        val dir = java.io.File(ctx.filesDir, "exploit-logs").apply { mkdirs() }
+                                        val ts = java.text.SimpleDateFormat(
+                                            "yyyyMMdd-HHmmss", java.util.Locale.US
+                                        ).format(java.util.Date())
+                                        java.io.File(dir, "exploit-$ts.log")
+                                    }.getOrNull()
+                                    val logWriter = logFile?.let { f ->
+                                        runCatching { f.bufferedWriter() }.getOrNull()
+                                    }
+                                    runCatching {
+                                        logWriter?.apply {
+                                            write("# Arbiter 提权日志")
+                                            newLine()
+                                            write("# 时间：${java.util.Date()}")
+                                            newLine()
+                                            write("# 链：${meta.id}")
+                                            newLine()
+                                            write("# 内核：${effectiveProfile.kernel}")
+                                            newLine()
+                                            write(
+                                                "# 通道：${com.Harris.DSH.Arbiter.shell.ShellRouter.pick()?.label ?: "无"}" +
+                                                    " · 路线：${if (execDynamic) "动态 late-load" else "静态 finit_module"}" +
+                                                    " · 管理器：${execManager ?: "未指定"}"
+                                            )
+                                            newLine()
+                                            write("# " + "-".repeat(50))
+                                            newLine()
+                                            flush()
+                                        }
+                                    }
+
+                                    val log = { s: String ->
+                                        exploitLog = exploitLog + s
+                                        runCatching {
+                                            logWriter?.apply {
+                                                write(s)
+                                                newLine()
+                                                flush()
+                                            }
+                                        }
+                                    }
+                                    if (logFile != null) {
+                                        runCatching {
+                                            logWriter?.write("# 日志文件：${logFile.absolutePath}")
+                                            logWriter?.newLine()
+                                            logWriter?.flush()
+                                        }
+                                    }
 
                                     // ---- 1. 精确挑表（全等匹配，不用前缀）----
                                     val isDedicated = meta.id.startsWith("dedicated:")
@@ -1025,14 +1239,19 @@ fun AppRoot(
                                     }
                                     log("✅ 精确命中：${table.fileName}（${table.fieldCount} 字段）")
 
-                                    // ---- 2. Shizuku 通道（SO 必须 uid=2000）----
-                                    if (!ShizukuExecutor.hasPermission()) {
-                                        log("❌ Shizuku 未授权：SO 无法以 uid=2000 运行")
+                                    // ---- 2. 无线调试通道（SO 必须 uid=2000）----
+                                    // 用 ShellRouter 判定：Stellar / Shevery / Shizuku 任一家可用即可。
+                                    // 不能只看 Shizuku —— Shevery 场景下 Shizuku 服务根本不存在。
+                                    val shell = com.Harris.DSH.Arbiter.shell.ShellRouter.pick()
+                                    if (shell == null) {
+                                        val why = com.Harris.DSH.Arbiter.shell.ShellRouter.probe()
+                                            .unavailable.joinToString("；") { "${it.first}：${it.second}" }
+                                        log("❌ 没有可用的无线调试通道：$why")
                                         exploitState = ExploitUiState.Idle
                                         exploitFailReason = ExploitFailReason.PreflightFail
                                         return@launch
                                     }
-                                    log("✅ Shizuku 通道就绪")
+                                    log("✅ 通道就绪：${shell.label}")
 
                                     // ---- 3. 准备资产（SO 走 nativeLibraryDir，不落 TMP）----
                                     // 路线由用户上一步选定：
@@ -1040,6 +1259,12 @@ fun AppRoot(
                                     //   dynamic=false → SO 用偏移表填符号后自己 finit_module
                                     val cfg = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.Config(
                                         dynamic = execDynamic,
+                                        // 专用链的 KO 落到独立目录，不跟通用 KO 混
+                                        chainId = "$platform-" + cve.substringAfterLast('-'),
+                                        // 把挑中的那张表的内容带进来，否则永远加载默认基线表
+                                        offsetsText = runCatching {
+                                            java.io.File(table.path).readText()
+                                        }.getOrNull(),
                                     )
                                     val soPath = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
                                         .prepareSo(ctx, cfg).getOrElse { e ->
@@ -1049,48 +1274,102 @@ fun AppRoot(
                                             return@launch
                                         }
                                     log("✅ SO：$soPath")
-                                    val koFile = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.prepareKo(ctx, cfg)
-                                    log("✅ KO：${koFile.name}")
+                                    // 动态路线不准备本机 KO：ksud 会加载它自己的那份，
+                                    // 这里只给一个不会被读到的占位路径（SO 带 ARB_SKIP_KO=1）
+                                    val koFile = if (execDynamic) {
+                                        java.io.File(ctx.filesDir, "ko/dedicated/${cfg.chainId}/unused.ko")
+                                    } else {
+                                        com.Harris.DSH.Arbiter.chainrunner.ChainEngine.prepareKo(ctx, cfg)
+                                    }
+                                    log(
+                                        if (execDynamic) "✅ KO：动态路线，跳过本机 KO"
+                                        else "✅ KO：${koFile.name}"
+                                    )
                                     val offsets = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
                                         .readOffsets(ctx, cfg)
 
                                     // ---- 4. 跑链（日志流式推到首页下方日志区）----
                                     val cmd = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
                                         .launchCommand(soPath, offsets, koFile.absolutePath, cfg)
-                                    log("→ 启动提权链…")
+                                    log("→ 启动提权链…（命令 ${cmd.length} 字节）")
+                                    // 命令要把整张偏移表（约 2.4KB）塞进 env，
+                                    // 一旦超过 shell 的行缓冲就会被截断，
+                                    // 表现是 env 报「找不到命令」而 SO 根本没启动。
+                                    // 所以把实际发出的命令头打出来，便于对照。
+                                    log("   命令头：${cmd.take(180)}")
+                                    // 统计 SO 实际吐了多少行：用于区分「真的没输出」和「输出被缓冲吞了」
+                                    var soLines = 0
                                     val started = ExploitRunner.start(
-                                        onLine = { line -> exploitLog = exploitLog + line },
+                                        onLine = { line ->
+                                            soLines++
+                                            exploitLog = exploitLog + line
+                                        },
                                         onExit = { code ->
                                             scope.launch {
                                                 exploitLog = exploitLog + "→ 进程退出 code=$code"
-                                                // 判据：不看退出码，看模块是否真进内核
+
+                                                // ── 第一层：命令到底有没有送进 shell ──
+                                                // code=-1 且零输出 = 命令没被执行（env 报错 / 拼接坏了），
+                                                // 这和「执行了但提权失败」是两回事，不能塞进同一个失败框
+                                                if (code == -1 && soLines == 0) {
+                                                    exploitLog = exploitLog + "❌ 提权命令未能执行 —— 这不是提权失败"
+                                                    exploitLog = exploitLog + "   shell 没有启动 SO，请对照上面「命令头」检查拼接"
+                                                    exploiting = false
+                                                    exploitState = ExploitUiState.Done
+                                                    exploitFailReason = ExploitFailReason.ExploitFail
+                                                    runCatching {
+                                                        logWriter?.write("# 结论：命令未执行 code=-1")
+                                                        logWriter?.newLine()
+                                                        logWriter?.write("# " + "-".repeat(50))
+                                                        logWriter?.newLine()
+                                                        logWriter?.close()
+                                                    }
+                                                    return@launch
+                                                }
+
+                                                if (code == 0 && soLines == 0) {
+                                                    exploitLog = exploitLog + "⚠ SO 退出码 0，但整条链一行输出都没有"
+                                                    exploitLog = exploitLog + "   最常见原因：stdout 不是 tty，被管道全缓冲（攒满 4KB 才 flush）"
+                                                    exploitLog = exploitLog + "   用 PTY 通道（Stellar）跑不会有这个问题；pipe 通道（Shevery）可能吞掉输出"
+                                                }
+
+                                                // ── 第二层：内核侧独立验证，不信退出码 ──
+                                                // 三条强信号任一成立：模块计数>0 / su 真能出 uid=0 / shell 域变 ksu
                                                 val loaded = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.verify()
 
                                                 when {
                                                     loaded -> {
-                                                        exploitLog = exploitLog + "✅ KO 已加载（/proc/modules 已确认）"
+                                                        exploitLog = exploitLog + "✅ KO 已加载（内核侧确认：模块/su uid=0/ksu 域 任一命中）"
                                                         exploiting = true
                                                         exploitState = ExploitUiState.Done
                                                         showSuccessEffect = true
                                                     }
 
-                                                    // 动态路线下 SO 按设计跳过了 KO 加载（ARB_SKIP_KO=1），
-                                                    // 所以「模块没进来」不等于提权失败 —— root 已经拿到了，
-                                                    // 剩下那一步该由管理器接手。
-                                                    execDynamic -> {
-                                                        exploitLog = exploitLog + "⚠ 已拿到 root，但 KO 归管理器加载（动态路线）"
-                                                        exploitLog = exploitLog + "   若管理器没自动加载，去终端页的 ROOT 会话执行："
+                                                    // 动态路线：SO 按设计跳过 KO，root 已拿到，剩下该由管理器接手
+                                                    execDynamic && code == 0 -> {
+                                                        exploitLog = exploitLog + "⚠ SO 成功退出，但 KO 尚未进内核（动态路线）"
+                                                        exploitLog = exploitLog + "   SO 带 ARB_SKIP_KO=1，KO 应由管理器的 ksud late-load"
+                                                        exploitLog = exploitLog + "   去终端页的 ROOT 会话执行："
                                                         exploitLog = exploitLog + "   ksud late-load --kmi <KMI> --allow-shell --package-name <管理器包名>"
                                                         exploiting = false
                                                         exploitState = ExploitUiState.Done
                                                     }
 
                                                     else -> {
-                                                        exploitLog = exploitLog + "❌ KO 未加载"
+                                                        exploitLog = exploitLog + "❌ KO 未加载（内核侧三项全未命中）"
+                                                        exploitLog = exploitLog + "   退出码 code=$code 仅供参考，判据是模块/su/ksu域"
                                                         exploiting = false
                                                         exploitState = ExploitUiState.Done
                                                         exploitFailReason = ExploitFailReason.KoFail
                                                     }
+                                                }
+                                                // 本次提权结束，落盘收尾
+                                                runCatching {
+                                                    logWriter?.write("# " + "-".repeat(50))
+                                                    logWriter?.newLine()
+                                                    logWriter?.write("# 结束 code=$code")
+                                                    logWriter?.newLine()
+                                                    logWriter?.close()
                                                 }
                                             }
                                         },
@@ -1098,7 +1377,19 @@ fun AppRoot(
                                     if (!started) log("❌ 无法建立 shell 会话")
                                     else ExploitRunner.exec(cmd)
                                 }
-                            },
+                        }
+
+                        // 供「开始提权」按钮二次触发
+                        doSelectRef = doSelect
+
+                        ChainCompass(
+                            metas = CVE_METAS,
+                            states = effectiveProfile.chainStates,
+                            notes = effectiveProfile.chainNotes,
+                            dedicated = DEDICATED_METAS,
+                            kernelRelease = effectiveProfile.kernel,
+                            c = c,
+                            onSelect = doSelect,
                         )
                     }
                     }
@@ -1155,6 +1446,32 @@ fun AppRoot(
 
         /* 路线选择：动态（管理器 late-load）/ 静态（SO finit_module） */
         if (showRoutePicker) {
+            // 扫描已安装管理器：设备上同时装多个是常态，而一次提权只能有一个
+            // 管理器接管 KO，所以必须让用户明确指定，不能替他猜。
+            var managers by remember { mutableStateOf<List<RootManager>>(emptyList()) }
+            var scanning by remember { mutableStateOf(true) }
+            var localKmi by remember { mutableStateOf<String?>(null) }
+            // 标准 KMI 全集：用来画「这个管理器覆盖了几档」，
+            // 而不是只回答「本机能不能用」—— 新管理器常常只编了 4~6 档
+            val allKmis = remember {
+                runCatching {
+                    com.Harris.DSH.Arbiter.chainrunner.KsudKmi.all()
+                }.getOrDefault(emptyList())
+            }
+            LaunchedEffect(Unit) {
+                managers = withContext(Dispatchers.IO) {
+                    runCatching { ManagerDetector.detect(ctx) }.getOrDefault(emptyList())
+                }
+                localKmi = runCatching {
+                    com.Harris.DSH.Arbiter.manager.KsudDetector.kmiFromRelease(
+                        System.getProperty("os.version").orEmpty()
+                    )
+                }.getOrNull()
+                if (execManager == null && managers.isNotEmpty()) {
+                    execManager = managers.first().packageName
+                }
+                scanning = false
+            }
             ThemeDialog(
                 visible = true,
                 onDismiss = { showRoutePicker = false },
@@ -1187,9 +1504,99 @@ fun AppRoot(
                     selected = !execDynamic,
                 ) { execDynamic = false }
 
-                Spacer(Modifier.height(16.dp))
-                ArbButton("下一步：选择链", c.accent, Modifier.fillMaxWidth().height(46.dp)) {
+                Spacer(Modifier.height(14.dp))
+
+                /* 目标管理器 */
+                Text("目标管理器", color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    "提权后由它接管 KO 加载。装了多个时只能选一个。",
+                    color = c.sub, fontSize = 9.5.sp, lineHeight = 14.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+
+                when {
+                    scanning -> Text(
+                        "正在扫描已安装的管理器…",
+                        color = c.sub, fontSize = 10.5.sp,
+                    )
+
+                    managers.isEmpty() -> Text(
+                        "没有检测到已安装的 root 管理器。静态路线需要先装一个，动态路线需要它的 ksud。",
+                        color = WARN, fontSize = 10.5.sp, lineHeight = 15.sp,
+                    )
+
+                    else -> managers.forEach { m ->
+                        // 静态能力必须按「本机 KMI 有没有对应 KO」判定。
+                        // 光看它在不在静态管理器名单里是不够的 —— 名单里有名字 ≠ 有 KO，
+                        // SukiSU Nova / Next 这类目前就是「收录但缺 KO」。
+                        val sup = com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.find(m.packageName)
+                        val staticKo = localKmi?.let { sup?.koByKmi?.get(it) }
+                        // KO 与管理器版本**强绑定**：新版管理器会校验内核模块版本，
+                        // 拿旧版 KO 去加载会被直接拒绝并提示「需要更新内核」。
+                        // 所以只认 requiredVersion 精确相同的版本，不宽松放行。
+                        val needVer = sup?.requiredVersion
+                        val versionOk = needVer.isNullOrBlank() ||
+                            m.version.trim().startsWith(needVer.trim())
+                        ManagerPickRow(
+                            m = m,
+                            c = c,
+                            selected = execManager == m.packageName,
+                            staticKo = staticKo,
+                            staticKnown = sup != null,
+                            requiredVersion = needVer,
+                            versionOk = versionOk,
+                            coveredKmis = sup?.koByKmi?.keys.orEmpty(),
+                            allKmis = allKmis,
+                            localKmi = localKmi,
+                        ) { execManager = m.packageName }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+
+                // 选了静态路线、但选中的管理器在本机 KMI 下没有 KO：这一步就该拦住。
+                // 放行的话后面必然在 finit_module 阶段失败，用户还以为是漏洞链不行。
+                val selSup = execManager?.let {
+                    com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.find(it)
+                }
+                val selStaticKo = localKmi?.let { selSup?.koByKmi?.get(it) }
+                val selMgr = managers.firstOrNull { it.packageName == execManager }
+                val selNeedVer = selSup?.requiredVersion
+                val selVersionOk = selNeedVer.isNullOrBlank() ||
+                    selMgr?.version?.trim()?.startsWith(selNeedVer.trim()) == true
+                val staticBlocked = !execDynamic && execManager != null &&
+                    (selStaticKo == null || !selVersionOk)
+
+                if (staticBlocked) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (selStaticKo == null) {
+                            "静态路线要求该管理器在本机 KMI（${localKmi ?: "未识别"}）下有 KO，" +
+                                "当前没有。装官版 KernelSU，或者改选动态路线。"
+                        } else {
+                            "该 KO 只适用于管理器 v${selNeedVer}，当前装的是 " +
+                                "v${selMgr?.version ?: "未知"}。版本不符会被管理器拒绝" +
+                                "（提示需要更新内核），请换成对应版本或改走动态路线。"
+                        },
+                        color = RED, fontSize = 10.sp, lineHeight = 15.sp,
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+                ArbButton(
+                    when {
+                        staticBlocked -> "静态 KO 缺失"
+                        managers.isEmpty() -> "仍然继续，去选链"
+                        else -> "下一步：选择链"
+                    },
+                    if (staticBlocked) c.sub else c.accent,
+                    Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    if (staticBlocked) return@ArbButton
                     showRoutePicker = false
+                    // 路线/管理器变了，之前的前置检查结果作废
+                    preflightDone = false
+                    preflightOk = false
                     showChainPicker = true
                 }
             }
@@ -1327,6 +1734,178 @@ fun RouteOption(
             }
             Spacer(Modifier.height(6.dp))
             Text(desc, color = c.sub, fontSize = 10.5.sp, lineHeight = 16.sp)
+        }
+    }
+}
+
+/**
+ * 管理器选择行。
+ *
+ * 设备上同时装多个管理器很常见（SukiSU / XEC / KernelSU Next…），
+ * 而一次提权只能由其中一个接管 KO，所以必须显式选，不能替用户猜。
+ */
+@Composable
+fun ManagerPickRow(
+    m: RootManager,
+    c: ArbColors,
+    selected: Boolean,
+    /** 本机 KMI 对应的 KO 资源名；非空才表示静态路线真的能用 */
+    staticKo: String?,
+    /** 是否被静态支持目录收录（收录也可能缺 KO） */
+    staticKnown: Boolean,
+    /** 静态 KO 支持的管理器版本；null = 不限 */
+    requiredVersion: String?,
+    /** 已装版本是否与 KO 要求的版本一致 */
+    versionOk: Boolean,
+    /** 该管理器实际提供 KO 的 KMI 集合 */
+    coveredKmis: Set<String>,
+    /** 标准 KMI 全集，用来表达覆盖率 */
+    allKmis: List<String>,
+    /** 本机 KMI，会在覆盖条上高亮 */
+    localKmi: String?,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(
+                if (selected) c.accent.copy(alpha = 0.12f)
+                else if (c.isDark) Color(0x10FFFFFF) else Color(0x0A1E3A5F)
+            )
+            .border(
+                1.dp,
+                if (selected) c.accent.copy(alpha = 0.55f) else c.sub.copy(alpha = 0.18f),
+                RoundedCornerShape(12.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(26.dp).clip(RoundedCornerShape(8.dp))
+                .background(c.accent.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                m.label.take(1).uppercase(),
+                color = c.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                m.label, color = c.text, fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                buildString {
+                    append(m.packageName)
+                    if (m.version.isNotBlank()) append(" · v").append(m.version)
+                },
+                color = c.sub, fontSize = 9.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // 能力标注：说的是「真的有没有 KO」，不是「在不在名单里」
+            Text(
+                when {
+                    staticKo != null && !versionOk ->
+                        "KO 版本不符：需 v$requiredVersion，已装 v${m.version}"
+                    staticKo != null -> "静态 KO 就绪 · $staticKo"
+                    staticKnown -> "仅动态（本机没有对应 KO）"
+                    else -> "未收录静态支持"
+                },
+                color = when {
+                    staticKo != null && !versionOk -> RED
+                    staticKo != null -> Color(0xFF34C759)
+                    staticKnown -> WARN
+                    else -> c.sub.copy(alpha = 0.7f)
+                },
+                fontSize = 9.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // 覆盖率：一格一个标准 KMI，绿 = 有 KO，描边 = 本机这一档
+            if (allKmis.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                KmiCoverageBar(
+                    covered = coveredKmis,
+                    all = allKmis,
+                    localKmi = localKmi,
+                    c = c,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier.size(16.dp).clip(CircleShape)
+                .background(if (selected) c.accent else c.sub.copy(alpha = 0.18f))
+        )
+    }
+}
+
+/**
+ * KMI 覆盖率指示条。
+ *
+ * 一格一个标准 KMI：绿色 = 该管理器提供了这一档的 KO，描边 = 本机这一档。
+ * 之所以要画出来：新出的管理器常常只编了 4~6 档，
+ * 光看「支持 / 不支持」会让人以为它满 8 档都能用。
+ */
+@Composable
+fun KmiCoverageBar(
+    covered: Set<String>,
+    all: List<String>,
+    localKmi: String?,
+    c: ArbColors,
+) {
+    val okGreen = Color(0xFF34C759)
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.delay(30)
+        shown = true
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        all.forEachIndexed { i, kmi ->
+            val hit = kmi in covered
+            val isLocal = kmi == localKmi
+            val a by animateFloatAsState(
+                targetValue = if (shown) 1f else 0f,
+                animationSpec = tween(180, delayMillis = i * 22),
+                label = "kmiCell$i",
+            )
+            Box(
+                Modifier
+                    .graphicsLayer { this.alpha = a }
+                    .height(7.dp)
+                    .width(11.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(if (hit) okGreen else c.sub.copy(alpha = 0.20f))
+                    .then(
+                        if (isLocal) {
+                            Modifier.border(1.dp, c.text.copy(alpha = 0.75f), RoundedCornerShape(2.dp))
+                        } else Modifier
+                    )
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "${covered.size}/${all.size} KMI",
+            color = if (covered.isNotEmpty()) okGreen else c.sub.copy(alpha = 0.7f),
+            fontSize = 8.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+        )
+        if (localKmi != null) {
+            Spacer(Modifier.width(5.dp))
+            Text(
+                if (localKmi in covered) "本机命中" else "本机未覆盖",
+                color = if (localKmi in covered) okGreen else RED,
+                fontSize = 8.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+            )
         }
     }
 }
@@ -1498,6 +2077,83 @@ fun Divider(c: ArbColors) {
 
 /* ---------------- 首页 ---------------- */
 
+/**
+ * 设备型号的可读名称 —— 全部从系统读，不维护对照表。
+ *
+ * 踩过的坑：`Build.MODEL` 在小米这类设备上**就是内部编号**（`2604FRK1EC`），
+ * 拼 `MANUFACTURER + MODEL` 会得到「Xiaomi 2604FRK1EC」，看着像乱码。
+ * 真正的市场名在 `ro.product.marketname`（Android 14+ 暴露为 `Build.MARKETING_NAME`）。
+ *
+ * 优先级：
+ *  1. `Build.MARKETING_NAME`（API 34+）
+ *  2. 系统属性 `ro.product.marketname` / `ro.product.odm.marketname`
+ *  3. `BRAND + MODEL`，但 MODEL 若是纯编号就只用 BRAND
+ *  4. 设备代号（`Build.DEVICE`）
+ */
+fun deviceModelName(): String {
+    // 1) Android 14+ 的市场名
+    runCatching {
+        val f = android.os.Build::class.java.getField("MARKETING_NAME")
+        val v = f.get(null) as? String
+        if (!v.isNullOrBlank()) return tidyName(v)
+    }
+
+    // 2) 老系统直接读属性
+    for (k in listOf("ro.product.marketname", "ro.product.odm.marketname")) {
+        readSystemProp(k)?.let { if (it.isNotBlank()) return tidyName(it) }
+    }
+
+    // 3) 品牌 + 型号；型号是内部编号时只用品牌，否则会出现「Xiaomi 2604FRK1EC」
+    val brand = android.os.Build.BRAND.orEmpty().trim()
+    val model = android.os.Build.MODEL.orEmpty().trim()
+    val modelLooksLikeCode = model.isNotEmpty() && model.matches(Regex("^[A-Z0-9._-]+$"))
+    val composed = when {
+        model.isBlank() || modelLooksLikeCode -> brand
+        brand.isBlank() -> model
+        else -> "$brand $model"
+    }.trim()
+    if (composed.isNotEmpty()) return tidyName(composed)
+
+    // 4) 最后退回设备代号
+    return android.os.Build.DEVICE.orEmpty().trim()
+}
+
+/** 读系统属性（`android.os.SystemProperties` 是隐藏 API，反射调用，失败返回 null）。 */
+private fun readSystemProp(key: String): String? = runCatching {
+    val c = Class.forName("android.os.SystemProperties")
+    val m = c.getMethod("get", String::class.java)
+    (m.invoke(null, key) as? String)?.trim()
+}.getOrNull()
+
+/** 去掉括注、合并多余空格。 */
+private fun tidyName(s: String): String =
+    s.replace(Regex("[（(].*?[)）]"), "")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+/**
+ * 首页那行要显示的内容：机型名 +（编号）。
+ *
+ * 机型名拿不到时只显示编号，不编造。
+ */
+fun deviceDisplayName(code: String): String {
+    if (code.isBlank()) return "未知设备"
+    val name = runCatching { deviceModelName() }.getOrDefault("")
+    return when {
+        name.isBlank() -> code
+        name.equals(code, ignoreCase = true) -> code
+        else -> "$name（$code）"
+    }
+}
+
+/**
+ * 首页入场动画是否已经播过。
+ *
+ * 只在进程内首次进入首页时播一次：切回来重播的话，首帧要同时启动十几个
+ * animateFloatAsState / animateDpAsState，肉眼就是「切页卡一下」。
+ */
+private var homeEnteredOnce = false
+
 @Composable
 fun HomeTab(
     backdrop: Backdrop,
@@ -1515,22 +2171,34 @@ fun HomeTab(
   /** 首页「开始提权」：先查授权，再开轮盘。与 onRequestRoot（终端 su 请求）区分。 */
   onStartExploit: () -> Unit = {},
   onOpenChainPicker: () -> Unit = {},
+  // 两阶段流程：已选配置 + 前置检查结果
+  selectedChain: CveMeta? = null,
+  routeText: String = "",
+  managerText: String = "",
+  preflightDone: Boolean = false,
+  preflightOk: Boolean = false,
+  onEditSelection: () -> Unit = {},
 ) {
     // 设备预热门禁：未到硬门槛（8 分钟）禁止开始提权，避免点了之后内核 panic。
     // 每秒刷新一次，倒计时才能走。
     var warmup by remember { mutableStateOf(readWarmup()) }
     LaunchedEffect(Unit) {
         while (true) {
-            kotlinx.coroutines.delay(1000)
+            // 2.5 秒而不是 1 秒：WarmupInfo 里含 uptimeSec，每秒变一次就会让
+            // 整个首页重组一次；切页动画正好撞上就掉一帧。倒计时文案跳 2.5 秒无感。
+            kotlinx.coroutines.delay(2500)
             warmup = readWarmup()
         }
     }
 
     // 入场动画：整页元素依次淡入上浮，避免「啪」一下全出现
-    var entered by remember { mutableStateOf(false) }
+    var entered by remember { mutableStateOf(homeEnteredOnce) }
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(40)
-        entered = true
+        if (!homeEnteredOnce) {
+            kotlinx.coroutines.delay(40)
+            entered = true
+            homeEnteredOnce = true
+        }
     }
     val readyCount = profile.chainStates.values.count { it == ChainState.Ready }
     val notPorted = profile.chainStates.values.count { it == ChainState.NotPorted }
@@ -1561,7 +2229,7 @@ fun HomeTab(
                             color = c.text,
                         )
                         Spacer(Modifier.height(2.dp))
-                        Text("设备 · ${profile.model}", color = c.sub, fontSize = 11.sp)
+                        Text("设备 · ${deviceDisplayName(profile.model)}", color = c.sub, fontSize = 11.sp)
                         Spacer(Modifier.height(12.dp))
                         Text(
                             profile.rootMode.label,
@@ -1646,6 +2314,20 @@ fun HomeTab(
                 // 内核识别入口（点击进详情）
                 KernelClickRow(profile, c, onOpenKernel)
 
+                // 已选提权配置：点这一行重新打开罗盘，可换链 / 换路线
+                if (selectedChain != null) {
+                    Spacer(Modifier.height(12.dp))
+                    SelectedConfigBar(
+                        c = c,
+                        chain = selectedChain,
+                        route = routeText,
+                        manager = managerText,
+                        preflightDone = preflightDone,
+                        preflightOk = preflightOk,
+                        onClick = onEditSelection,
+                    )
+                }
+
                 Spacer(Modifier.height(14.dp))
                 if (profile.hasRoot) {
                     // 已提权：不能只剩一个静态提示，否则轮盘（查看提权链）就进不去了。
@@ -1670,7 +2352,12 @@ fun HomeTab(
                     // 无条件留间距：之前是条件性的，条件不满足时预热框会和按钮贴在一起
                     Spacer(Modifier.height(12.dp))
                     ArbButton(
-                        label = if (warmup.canStart) "开始提权" else "还需预热 ${warmup.remainingText()}",
+                        label = when {
+                            !warmup.canStart -> "还需预热 ${warmup.remainingText()}"
+                            selectedChain != null && preflightDone && preflightOk -> "开始提权（执行）"
+                            selectedChain != null -> "重新检查"
+                            else -> "开始提权"
+                        },
                         accent = c.accent,
                         modifier = Modifier.fillMaxWidth().height(50.dp),
                         enabled = warmup.canStart,
@@ -1685,9 +2372,13 @@ fun HomeTab(
 
         /* ── 第二个元件：提权链 ↔ 提权日志（提权中/完成时切换） ── */
         AnimatedContent(
-            targetState = exploitState == ExploitUiState.Idle,
+            // 前置检查完成就把「提权链介绍」换成「日志卡」——
+            // 用户选完路线后应该立刻看到检查结果，而不是还盯着一串链名
+            targetState = exploitState == ExploitUiState.Idle && !preflightDone,
             transitionSpec = {
-                fadeIn(tween(240)) togetherWith fadeOut(tween(160))
+                // 同样禁用尺寸动画：链列表和日志卡高度差很大，
+                // 默认的 spring 尺寸动画会逐帧测量，表现就是「顶替时动效掉帧」
+                (fadeIn(tween(240)) togetherWith fadeOut(tween(160))).using(null)
             },
             label = "exploitLog",
         ) { showChains ->
@@ -1753,6 +2444,66 @@ fun HomeTab(
                 )
             }
         }
+    }
+}
+
+/**
+ * 已选提权配置条。
+ *
+ * 把「这次要用哪条链 / 哪条路线 / 哪个管理器」摆在首页最显眼的位置，
+ * 因为这三项决定后面能不能成功，执行前必须能一眼复核。
+ * 整条可点 → 重新打开罗盘换链；重新选链会重跑前置检查。
+ */
+@Composable
+fun SelectedConfigBar(
+    c: ArbColors,
+    chain: CveMeta,
+    route: String,
+    manager: String,
+    preflightDone: Boolean,
+    preflightOk: Boolean,
+    onClick: () -> Unit,
+) {
+    val okGreen = Color(0xFF34C759)
+    val statusColor = when {
+        !preflightDone -> c.sub
+        preflightOk -> okGreen
+        else -> RED
+    }
+    Row(
+        Modifier.fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(statusColor.copy(alpha = 0.10f))
+            .border(1.dp, statusColor.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                if (chain.id.startsWith("dedicated:")) chain.title else chain.id,
+                color = c.text, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "$route · $manager",
+                color = c.sub, fontSize = 9.5.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                when {
+                    !preflightDone -> "前置检查进行中…"
+                    preflightOk -> "前置检查通过"
+                    else -> "前置检查未通过"
+                },
+                color = statusColor, fontSize = 9.5.sp, fontWeight = FontWeight.Medium,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text("更换 ›", color = c.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -2811,6 +3562,7 @@ fun TerminalTab(
             // 注意用 \n 不是 \r：只有 Stellar 那条是真 PTY（有行规程，CR 会被转成 NL），
             // 本地 sh 和 Shevery 都是 pipe，没有行规程 —— 写 \r 根本不触发行结束，
             // 命令会一直堆在缓冲区里不执行。
+            TerminalHolder.echoCommand(trimmed)
             TerminalHolder.write((trimmed + "\n").toByteArray())
             return
         }
@@ -2831,6 +3583,9 @@ fun TerminalTab(
 
     Column(
         Modifier.fillMaxSize().statusBarsPadding()
+            // 键盘弹起时整页上移。没有这行时软键盘会盖住底部输入框，
+            // 用户完全看不到自己在输入什么（edge-to-edge 下键盘不会自动推窗口）。
+            .imePadding()
             .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp)
     ) {
         /* 镜像解析工具（折叠，默认展开） */

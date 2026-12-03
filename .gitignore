@@ -1,7 +1,12 @@
-app/src/main/assets/
-*.keystore
+# 构建产物
 /build/
 app/build/
 .gradle/
 local.properties
+*.keystore
 *.log
+
+# assets：只保留链数据（偏移表 / KO），其余不入库。
+# 之前整目录忽略，导致换台机器后偏移表全丢 —— 那是核心资产，必须跟源码一起走。
+app/src/main/assets/*
+!app/src/main/assets/chains/

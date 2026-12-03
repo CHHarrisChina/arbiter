@@ -62,6 +62,7 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /* ============================================================================
@@ -263,6 +264,12 @@ fun ChainCompass(
     /* ---- 交互状态 ---- */
     var phase by remember { mutableStateOf<Phase>(Phase.Idle) }
     var selected by remember { mutableStateOf<CveMeta?>(null) }
+    // 入场动画：节点依次从核心飞出，避免整盘「啪」一下全出现
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(60)
+        entered = true
+    }
     // 拖拽中距离核心的半径，供 Canvas 画吸附高亮（只在 draw 读，不触发重组）
     val hoverDist = remember { mutableFloatStateOf(Float.MAX_VALUE) }
     val armProgress = remember { Animatable(0f) }
@@ -332,37 +339,59 @@ fun ChainCompass(
         AppThemeStyle.Paper -> 0.68f
     }
 
+    // 绘制用常量全部提前算好。
+    // 原来在 Canvas 的 draw 里每帧 new 出 4 个 PathEffect + 一组 Pair，
+    // 120Hz 下每秒几百次分配，GC 一抖就掉帧。
+    val orbitTints = remember(c) {
+        listOf(
+            ORBIT_READY to GREEN,
+            ORBIT_NOT_PORTED to AMBER,
+            ORBIT_DEAD to c.sub,
+            ORBIT_DEDICATED to c.sub,
+        )
+    }
+    val dashEffects = remember(density) {
+        listOf(ORBIT_READY, ORBIT_NOT_PORTED, ORBIT_DEAD, ORBIT_DEDICATED).associate { spec ->
+            spec.id to PathEffect.dashPathEffect(
+                with(density) {
+                    floatArrayOf(spec.dash.first.dp.toPx(), spec.dash.second.dp.toPx())
+                }
+            )
+        }
+    }
+
     Box(
         modifier.fillMaxWidth().height(compassDp.dp),
         contentAlignment = Alignment.Center,
     ) {
-        /* ---------- 轨道层（Canvas） ---------- */
+        /* ---------- 静态轨道层：不读时间，只在尺寸/主题变化时重绘 ---------- */
+        Canvas(Modifier.fillMaxSize()) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            orbitTints.forEach { (spec, base) ->
+                val r = (spec.radiusDp * scale).dp.toPx()
+                drawCircle(
+                    base.copy(alpha = spec.trackAlpha),
+                    radius = r,
+                    center = center,
+                    style = Stroke(
+                        spec.strokeDp.dp.toPx(),
+                        pathEffect = dashEffects[spec.id],
+                    ),
+                )
+            }
+        }
+
+        /* ---------- 动效层：每帧重绘，只画弧与光效 ---------- */
         Canvas(Modifier.fillMaxSize()) {
             val t = timeSec.floatValue
             val center = Offset(size.width / 2f, size.height / 2f)
             val breathe = (0.5 + 0.5 * sin(t * 2.0 * PI / 3.2)).toFloat()
             val corePulse = (0.5 - 0.5 * cos(t * 2.0 * PI / 2.6)).toFloat()
 
-            // 每条轨道：虚线底环 + 一段旋转亮弧
-            listOf(
-                ORBIT_READY to (GREEN to 1f),
-                ORBIT_NOT_PORTED to (AMBER to 1f),
-                ORBIT_DEAD to (c.sub to 1f),
-                ORBIT_DEDICATED to (c.sub to 1f),
-            ).forEach { (spec, tint) ->
+            orbitTints.forEach { (spec, base) ->
                 // 用 dp.toPx() 而不是乘 density：lambda 里外层的 `density`（Density 对象）
                 // 会遮住 DrawScope 的密度值，直接乘会类型不匹配
                 val r = (spec.radiusDp * scale).dp.toPx()
-                val base = tint.first
-                val dash = PathEffect.dashPathEffect(
-                    floatArrayOf(spec.dash.first.dp.toPx(), spec.dash.second.dp.toPx())
-                )
-                drawCircle(
-                    base.copy(alpha = spec.trackAlpha),
-                    radius = r,
-                    center = center,
-                    style = Stroke(spec.strokeDp.dp.toPx(), pathEffect = dash),
-                )
 
                 // 旋转亮弧：方向与该轨道公转方向一致
                 val orbitDeg = (t * spec.speedDeg * speedScale) % 360f
@@ -436,6 +465,9 @@ fun ChainCompass(
                 coreR = coreR,
                 nodeR = nodeR,
                 pinned = armedEntry?.meta?.id == entry.meta.id,
+                entered = entered,
+                // 进入确认态后，其余节点退到背景，视线聚到中心
+                dimmed = armedEntry != null && armedEntry.meta.id != entry.meta.id,
                 onTap = {
                     selected = if (selected?.id == entry.meta.id) null else entry.meta
                 },
@@ -538,6 +570,8 @@ private fun CompassNode(
     coreR: Float,
     nodeR: Float,
     pinned: Boolean,
+    entered: Boolean,
+    dimmed: Boolean,
     onTap: () -> Unit,
     onHover: (Float) -> Unit,
     onDrop: (dist: Float, moved: Float) -> Unit,
@@ -600,6 +634,19 @@ private fun CompassNode(
         AppThemeStyle.Minimal -> spring<Float>(dampingRatio = 0.42f, stiffness = 380f)
     }
     val scope = rememberCoroutineScope()
+
+    // 入场：按索引错开，节点依次从核心弹到轨道上
+    val motion = currentMotion()
+    val enter by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = motion.mediumMs,
+            delayMillis = entry.index * 55,
+            easing = motion.enterEasing,
+        ),
+        label = "enterNode",
+    )
+
     fun bounce() {
         scope.launch {
             squash.animateTo(squashPeak, tween(80))
@@ -609,22 +656,26 @@ private fun CompassNode(
 
     Box(
         modifier = modifier
-            // 位置在 layout 阶段算，读 timeSec 只触发 layout，不触发 composition
-            .offset {
-                if (pinned) {
-                    IntOffset((-nodeWpx / 2f).roundToInt(), (-nodeHpx / 2f).roundToInt())
-                } else {
-                    val ang = if (dragging) frozenAngle else angleNow()
-                    IntOffset(
-                        (effRing * cos(ang) + animX - nodeWpx / 2f).roundToInt(),
-                        (effRing * sin(ang) + animY - nodeHpx / 2f).roundToInt(),
-                    )
-                }
-            }
             .size(nodeW, nodeH)
             .graphicsLayer {
-                scaleX = 1f + squash.value * 0.40f
-                scaleY = 1f - squash.value * 0.40f
+                // 位置放在 draw 阶段算：读 timeSec 只触发重绘，不触发 measure/layout。
+                // 原来用 Modifier.offset{}（layout 阶段），10 个节点每帧全量布局，
+                // 120Hz 下这就是掉到 30/60fps 的主因。
+                if (pinned) {
+                    // 父容器已经 align(Center)，这里是正中
+                    translationX = 0f
+                    translationY = 0f
+                } else {
+                    val ang = if (dragging) frozenAngle else angleNow()
+                    translationX = effRing * cos(ang) + animX - nodeWpx / 2f
+                    translationY = effRing * sin(ang) + animY - nodeHpx / 2f
+                }
+                // 入场淡入 + 轻微放大；确认态下其余节点退到背景，视线聚到中心
+                // 注意 this.alpha：外层有个同名 val（状态色透明度），不加限定会被当成赋值
+                this.alpha = enter * (if (dimmed) 0.32f else 1f)
+                val grow = 0.86f + 0.14f * enter
+                scaleX = (1f + squash.value * 0.40f) * grow
+                scaleY = (1f - squash.value * 0.40f) * grow
             }
             .clip(CircleShape)
             .background(

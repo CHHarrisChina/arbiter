@@ -127,17 +127,31 @@ object ChainSession {
      *  2. `enforce` 变成 1（管理器接管，只有加载成功才会）
      *  3. `su -c id` 打出 `u:r:ksu:s0`
      */
+    /**
+     * 验证命令：一次拿齐三条独立信号。
+     *
+     *  - `---MOD---` 模块计数，**名子不能只认 kernelsu**（各家管理器编出来的模块名不同）
+     *  - `---SU---` 真去跑一次 su，拿到 uid=0 才算数（带 timeout，避免卡在授权弹窗）
+     *  - `---ID---` shell 域是否已变成 ksu
+     */
     fun verifyCommand(): String =
-        "echo '---MOD---'; grep -c kernelsu /proc/modules 2>/dev/null || echo 0; " +
-            "echo '---ENF---'; cat /sys/fs/selinux/enforce 2>/dev/null; " +
+        "echo '---MOD---'; grep -cE 'kernelsu|ksu|kpm' /proc/modules 2>/dev/null || true; " +
+            "echo '---SU---'; timeout 3 su -c 'id' 2>/dev/null || echo none; " +
             "echo '---ID---'; id -Z 2>/dev/null || echo none"
 
-    /** 解析验证命令的输出。 */
+    /** 解析验证命令的输出。任一强信号成立即成功。 */
     fun parseVerify(output: String): Boolean {
         val mod = Regex("---MOD---\\s*(\\d+)").find(output)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        val enf = Regex("---ENF---\\s*(\\d+)").find(output)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+        val suLine = output.substringAfter("---SU---", "").substringBefore("---ID---")
         val idLine = output.substringAfter("---ID---", "")
-        return mod > 0 || enf == 1 || idLine.contains("u:r:ksu:s0")
+
+        // ⚠️ 不能把 enforce==1 当成功判据：没 root 时 /sys/fs/selinux/enforce 本来就是 1，
+        // 这条恒真，会把「命令根本没跑」直接报成「KO 已加载」。
+        // 「管理器把 enforcing 调回来」只有先降到 0 再回升才有意义，需要前后对比。
+        return mod > 0 ||
+            suLine.contains("uid=0") ||
+            suLine.contains("u:r:ksu:s0") ||
+            idLine.contains("u:r:ksu:s0")
     }
 
     /** POSIX shell 单引号转义。 */
