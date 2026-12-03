@@ -682,6 +682,10 @@ fun AppRoot(
     // 失败弹窗 + 成功动效
     var exploitFailReason by remember { mutableStateOf<ExploitFailReason?>(null) }
     var showSuccessEffect by remember { mutableStateOf(false) }
+    // 取消提权后的重启提示。
+    // UAF 跑到一半被中断时，内核里可能留着半改的 timer 对象/链表指针，
+    // 用户实测这会让系统「什么软件都打不开」，只有重启能恢复。
+    var showRebootHint by remember { mutableStateOf(false) }
     // 成功动效短暂展示后自动消失
     LaunchedEffect(showSuccessEffect) {
         if (showSuccessEffect) {
@@ -886,19 +890,26 @@ fun AppRoot(
                             //   还没选链 → 鉴权 → 免责 → 路线 → 罗盘（只做前置检查）
                             //   已经选链 → 直接执行
                             onStartExploit = {
-                                val picked = selectedChain
-                                when {
-                                    !com.Harris.DSH.Arbiter.shell.ShellRouter.hasAny() ->
-                                        pendingShizukuPrompt = true
+                                // 正在跑就忽略：SO 同一时刻只能有一个实例，
+                                // 重复点击会让两个进程同时 spray 同一个 cache。
+                                if (exploitState == ExploitUiState.Running) {
+                                    // 明确告诉用户为什么没反应，而不是静默吞掉
+                                    exploitLog = exploitLog + "⚠ 已有提权在进行中，忽略本次点击"
+                                } else {
+                                    val picked = selectedChain
+                                    when {
+                                        !com.Harris.DSH.Arbiter.shell.ShellRouter.hasAny() ->
+                                            pendingShizukuPrompt = true
 
-                                    picked != null -> {
-                                        executeMode = true
-                                        doSelectRef?.invoke(picked)
+                                        picked != null -> {
+                                            executeMode = true
+                                            doSelectRef?.invoke(picked)
+                                        }
+
+                                        !disclaimerAccepted -> showDisclaimer = true
+
+                                        else -> showRoutePicker = true
                                     }
-
-                                    !disclaimerAccepted -> showDisclaimer = true
-
-                                    else -> showRoutePicker = true
                                 }
                             },
                             onRequestShizuku = {
@@ -912,15 +923,23 @@ fun AppRoot(
                                 showChainPicker = true
                             },
                             onCancelExploit = {
-                                // 取消提权：回 Idle，清日志 + 失败/成功态
+                                // 真正终止 SO：只改 UI 状态会让进程继续挂在后台。
+                                // stage0 的 hold_cred_unknown() 是 for(;;) pause()，
+                                // 不 kill 就永远活着 —— 再点一次会开第二个 SO 撞在一起。
+                                runCatching { ExploitRunner.stop() }
                                 exploitState = ExploitUiState.Idle
                                 exploitLog = emptyList()
                                 exploitFailReason = null
                                 showSuccessEffect = false
+                                exploiting = false
+                                // 中断 UAF 会留下脏状态，必须提示重启
+                                showRebootHint = true
                             },
                             onBackFromExploit = {
                                 // 提权完成返回：回 Idle，刷新状态
+                                runCatching { ExploitRunner.stop() }
                                 exploitState = ExploitUiState.Idle
+                                exploiting = false
                             },
                             selectedChain = selectedChain,
                             routeText = if (execDynamic) "动态 late-load" else "静态 finit_module",
@@ -1290,19 +1309,97 @@ fun AppRoot(
 
                                     // ---- 4. 跑链（日志流式推到首页下方日志区）----
                                     val cmd = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
-                                        .launchCommand(soPath, offsets, koFile.absolutePath, cfg)
+                                        // 动态路线走交互模式：不设 PRAGUE_NO_SHELL，
+                                        // 让 SO 的 child 变成 uid=0 的 sh，App 才能接管它跑 late-load
+                                        .launchCommand(
+                                            soPath, offsets, koFile.absolutePath, cfg,
+                                            interactive = execDynamic,
+                                        )
                                     log("→ 启动提权链…（命令 ${cmd.length} 字节）")
-                                    // 命令要把整张偏移表（约 2.4KB）塞进 env，
-                                    // 一旦超过 shell 的行缓冲就会被截断，
-                                    // 表现是 env 报「找不到命令」而 SO 根本没启动。
-                                    // 所以把实际发出的命令头打出来，便于对照。
-                                    log("   命令头：${cmd.take(180)}")
+                                    // 命令体几乎全是 base64，打全了会把日志淹掉，
+                                    // 这里只保留结构前缀，够判断拼接是否正确即可。
+                                    val cmdLines = cmd.lines()
+                                    log("   命令结构：${cmdLines.size} 行 · 首行 ${cmdLines.first().take(40)}")
                                     // 统计 SO 实际吐了多少行：用于区分「真的没输出」和「输出被缓冲吞了」
                                     var soLines = 0
+                                    // 动态路线：一旦看到 root shell 就绪，立刻把 late-load 喂进去。
+                                    // SO 的 child 在 ROOT_CHILD_HOLD_PASS 之后 exec sh -i，
+                                    // 此时 stdin 归我们接管；SO 一退出 root 就没了，所以必须抢在这个窗口。
+                                    var lateLoadSent = false
                                     val started = ExploitRunner.start(
                                         onLine = { line ->
                                             soLines++
                                             exploitLog = exploitLog + line
+                                            runCatching {
+                                                logWriter?.apply {
+                                                    write(line)
+                                                    newLine()
+                                                    flush()
+                                                }
+                                            }
+
+                                            // shell 提示符出现 = sh -i 已接管 stdin
+                                            if (execDynamic && !lateLoadSent &&
+                                                (line.contains("interactive root child") ||
+                                                    line.contains("ARB_SLIDE=") ||
+                                                    line.trimEnd().endsWith("$ ") ||
+                                                    line.trimEnd().endsWith("# "))
+                                            ) {
+                                                lateLoadSent = true
+                                                val kmiStr = runCatching {
+                                                    com.Harris.DSH.Arbiter.manager.KsudDetector
+                                                        .kmiFromRelease(effectiveProfile.kernel)
+                                                }.getOrNull()
+                                                val pkg = execManager ?: "com.sukisu.nova"
+                                                if (kmiStr != null) {
+                                                    val kl = com.Harris.DSH.Arbiter.chainrunner
+                                                        .KsudLateLoadExecutor()
+                                                    // ksud 藏在管理器的 nativeLibraryDir 里，
+                                                    // 名字各家不同（libxeccli.so / libluhetuvuni.so），
+                                                    // 必须用内容指纹找，不能按文件名。
+                                                    val mgrInfo = runCatching {
+                                                        ctx.packageManager.getApplicationInfo(pkg, 0)
+                                                    }.getOrNull()
+                                                    val ksud = runCatching {
+                                                        com.Harris.DSH.Arbiter.manager.KsudDetector
+                                                            .find(pkg, pkg, mgrInfo?.nativeLibraryDir)
+                                                    }.getOrNull()
+                                                    val env = com.Harris.DSH.Arbiter.chainrunner.RouteEnv(
+                                                        kmi = kmiStr,
+                                                        slide = 0L,
+                                                        workDir = ctx.filesDir.absolutePath,
+                                                        ksudPath = ksud?.path,
+                                                        managerPackage = pkg,
+                                                        managerApk = mgrInfo?.sourceDir,
+                                                    )
+                                                    val check = kl.precheck(env)
+                                                    if (check.ready) {
+                                                        exploitLog = exploitLog +
+                                                            "→ 提取 ksud 并执行 late-load…"
+                                                        runCatching {
+                                                            logWriter?.write("→ late-load 开始")
+                                                            logWriter?.newLine()
+                                                            logWriter?.flush()
+                                                        }
+                                                        // 必须延迟：这两行是 printf 出来的，
+                                                        // 此刻 child 还没执行到 execl("/system/bin/sh")，
+                                                        // stdin 暂无读者。等它真正变成 sh 再喂命令。
+                                                        scope.launch {
+                                                            kotlinx.coroutines.delay(1500)
+                                                            kl.commands(env).forEach { c ->
+                                                                ExploitRunner.writeRaw(c)
+                                                                kotlinx.coroutines.delay(250)
+                                                            }
+                                                            exploitLog = exploitLog + "→ late-load 命令已发送"
+                                                        }
+                                                    } else {
+                                                        exploitLog = exploitLog +
+                                                            "⚠ late-load 不可用：${check.reason}"
+                                                    }
+                                                } else {
+                                                    exploitLog = exploitLog + "⚠ 无法识别 KMI，跳过 late-load"
+                                                }
+                                            }
                                         },
                                         onExit = { code ->
                                             scope.launch {
@@ -1400,6 +1497,32 @@ fun AppRoot(
         /* 提权失败弹窗（覆盖层）：展示失败原因 + 重试/补救 */
         /* 未授权无线调试：不跳转，明确告知怎么授权。
            之前只设了状态没有 UI，用户看到的就是「按钮点不动」。 */
+        /* 取消提权后的重启提示 */
+        if (showRebootHint) {
+            ThemeDialog(
+                visible = true,
+                onDismiss = { showRebootHint = false },
+                backdrop = backdrop,
+                c = c,
+            ) {
+                Text("建议立即重启", color = c.text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "提权过程中断时，内核里可能残留半改写的定时器对象和链表指针。\n\n" +
+                        "继续使用可能出现：应用无法启动、系统卡顿、无故重启。\n\n" +
+                        "重启一次即可彻底复原。不要直接再次提权 —— " +
+                        "脏状态上跑 UAF 会显著提高内核崩溃概率。",
+                    color = c.sub,
+                    fontSize = 11.5.sp,
+                    lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                ArbButton("知道了", c.accent, Modifier.fillMaxWidth().height(46.dp)) {
+                    showRebootHint = false
+                }
+            }
+        }
+
         /* 免责声明：首次点「开始提权」必须明确同意 */
         if (showDisclaimer) {
             ThemeDialog(
@@ -2351,8 +2474,10 @@ fun HomeTab(
                     WarmupGateCard(warmup, c)
                     // 无条件留间距：之前是条件性的，条件不满足时预热框会和按钮贴在一起
                     Spacer(Modifier.height(12.dp))
+                    val busy = exploitState == ExploitUiState.Running
                     ArbButton(
                         label = when {
+                            busy -> "正在提权…"
                             !warmup.canStart -> "还需预热 ${warmup.remainingText()}"
                             selectedChain != null && preflightDone && preflightOk -> "开始提权（执行）"
                             selectedChain != null -> "重新检查"
@@ -2360,7 +2485,8 @@ fun HomeTab(
                         },
                         accent = c.accent,
                         modifier = Modifier.fillMaxWidth().height(50.dp),
-                        enabled = warmup.canStart,
+                        // 运行中禁用，避免重复触发导致两个 SO 抢同一个内核对象
+                        enabled = warmup.canStart && !busy,
                     ) {
                         onStartExploit()
                     }

@@ -254,8 +254,16 @@ object ChainEngine {
         if (!cfg.dynamic) sb.append("export KSU_MODULE=").append(quote(koPath)).append("\n")
         if (!interactive) sb.append("export PRAGUE_NO_SHELL=1\n")
         if (cfg.dynamic) sb.append("export ARB_SKIP_KO=1\n")
+        // changed>0（受控写命中了伪造页但 boot_id 没匹配）时继续跑下一轮，
+        // 而不是挂起等人工 kill。实测这种"打中了没打透"比完全落空更接近命中；
+        // 代价是失败后内核可能留有半改状态，可能需要重启。
+        sb.append("export ARB_ALLOW_DIRTY_RETRY=1\n")
 
-        // 不再 cd 到 TMP：SO 用绝对路径，工作目录无所谓
+        // 动态路线必须保持 root shell 存活：
+        // SO 提权成功后 child 会 exec 一个 uid=0 的 sh -i（带 ARB_SLIDE 环境变量），
+        // 我们通过 stdin 把 ksud late-load 喂给它 —— 这是接管 KO 的唯一时机，
+        // 因为 SO 一退出 root 就没了。
+        // 静态路线相反：SO 自己 finit_module，跑完即退，不需要交互。
         sb.append(quote(soPath)).append(" --run")
         return sb.toString()
     }
