@@ -73,8 +73,74 @@ KO 符号： 需要 225 / 命中 225 / 缺 0
 - [ ] UI 顺序改成「先选路线 → 再选管理器 → 生成表（带动效）→ 前置检查」
 - [ ] 生成表期间的加载动效（6MB 解压 + 筛要约 1~2 秒，不能让用户空等）
 - [ ] 真机验证：前置检查的两行输出、`offsets-runtime/` 下的成品表
-- [ ] 静态路线的 KO 加载器（`arb-ko-loader`）—— 现在 `StaticKoExecutor` 调的仍是这个不存在的文件
-- [ ] SO 是否要加「从文件读表」的 fallback（若坚持走 env，只能传筛后的小表，这已经是当前做法）
+- [ ] **静态流程接线**：目前静态仍走「SO 内部 finit_module」，
+      按设计应改成「SO 恒带 ARB_SKIP_KO=1 → App 在 root shell 里调 libarbkold」
+- [ ] App 解析 `ARB_SLIDE=0x...`（loader 需要它，现在没人解析）
+
+---
+
+## 〇·二、2026-12-04 深夜：drain 收紧 + 独立 KO 加载器
+
+### SO：`SLAB_DRAIN_SLOW` 从「放行」改为「defer」
+
+对比茶叶 v1.0.4 发现，我们的 `slab_drain` 兜底分支直接 `return 0` 放行：
+
+```
+drain_ceiling = attempt_base + SLAB_DRAIN_MARGIN(512)
+18:07 实测：baseline 320 → attempt_base 576 → ceiling 1088 → active=1088 恰好放行
+```
+
+放行时 B 片根本没回 buddy，spray 是空抢，reap 在 `rb_next` 踩 SLUB freepointer。
+
+茶叶源码注释为自己辩护过「真正决定要不要 reap 的是片数判据」，
+但**那条片数判据（SLICE_KEEP/DROP）我们早验证过不可靠**——17:52 KEEP、18:07 DROP，两条都崩。
+
+改成 `return -1` 后走 `drain < 0` 分支，已核对源码确认是安全的：
+
+```
+retire_victims_safe()   先占位清零 freelist 再 waitpid，不留悬空节点
+return 0               ATTEMPT_DEFER，下一轮继续
+```
+
+**不放弃整条链**，代价只是少一次可能命中的机会；收益是不崩（崩一次要重启 + 等 uptime）。
+
+产物 `prague-drainstrict` 2302360 B（较旧版 -64 B）。
+
+### 茶叶 v1.0.4 的核心修法我们已经有
+
+`hoover_worker`（贴身吸页）——每个在线核两个线程，用 pcp LIFO 语义做 send/recv 乒乓，
+让「分配在场率接近全程」。参数完全一致（`HOOVER_HIGH_WATER 16` / `MAX_THREADS 32`），
+调用点也一致（`run_race` 之后、`force_rcu` 之前）。
+
+茶叶提交历史显示他们**也连崩了 5 次才修好**（注释原文：「11-01 的 5 连崩证明 e 态还开着」）。
+所以 panic 是这条链的常态，不是我们独有的实现问题。
+
+### 独立 KO 加载器 `arbkold`
+
+链主程序在 stage8 之后要把 root shell 交给 App，SO 不能再执行自己的动作，
+否则 late-load 路线失效。所以静态加载拆成独立可执行文件：
+
+```
+jniLibs/arm64-v8a/libarbkold.so         2144696 B（AArch64 EXEC）
+        ↓ useLegacyPackaging 解压（只有 nativeLibraryDir 可执行，filesDir 不行）
+nativeLibraryDir/libarbkold.so --ko <KO> --table <筛后的符号表> --slide <0x...>
+```
+
+内部：读表 → 把 KO 的 `SHN_UNDEF` 填成 `SHN_ABS + (表地址 + slide)` → memfd + `finit_module`。
+
+**表里是未加 slide 的基址，所以必须显式传 slide**（取自提权输出的 `ARB_SLIDE`）。
+
+`StaticKoExecutor` 已改为调用它；`precheck` 补上 `nativeLibDir` 与 loader 存在性检查
+（原来指向从未存在过的 `${workDir}/arb-ko-loader`，且完全没检查）。
+
+### 链源码纳入仓库
+
+之前 `exploit-app.c` 只在 `G:\Arbiter\` 资料盘，仓库里只有编译产物。现在：
+
+```
+native/exploit-app.c   297 KB
+native/arbkold.c         9 KB
+```
 
 ---
 
