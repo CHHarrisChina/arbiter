@@ -48,6 +48,11 @@ data class RouteEnv(
     val koPath: String? = null,
     /** 偏移表路径（静态路线用）。 */
     val confPath: String? = null,
+    /**
+     * nativeLibraryDir —— 独立 KO 加载器（libarbkold.so）只在这里可执行。
+     * shell 域对 apk_data_file 有 execute 权限，对 filesDir 没有。
+     */
+    val nativeLibDir: String? = null,
 )
 
 /** 路线可用性判定结果。 */
@@ -213,16 +218,22 @@ class StaticKoExecutor : KoRouteExecutor {
             return RouteCheck.unavailable("缺少匹配 ${env.kmi} 的 KO 文件")
         if (env.confPath.isNullOrBlank())
             return RouteCheck.unavailable("缺少本机偏移表")
+        if (env.nativeLibDir.isNullOrBlank())
+            return RouteCheck.unavailable("拿不到 nativeLibraryDir，无法调用门 KO 加载器")
         if (env.slide == 0L)
             return RouteCheck.unavailable("尚未取得 KASLR slide，无法计算符号地址")
+        val loader = java.io.File(env.nativeLibDir, "libarbkold.so")
+        if (!loader.exists())
+            return RouteCheck.unavailable("KO 加载器 libarbkold.so 缺失")
         return RouteCheck.Ready
     }
 
     override fun commands(env: RouteEnv): List<String> {
-        val loader = "${env.workDir}/arb-ko-loader"
+        // 独立加载器：读 App 层筛好的符号表，把 KO 的 SHN_UNDEF 填成绝对地址，
+        // 再 finit_module。SO 全程不参与（它带 ARB_SKIP_KO=1，只管提权）。
+        val loader = "${env.nativeLibDir}/libarbkold.so"
         return listOf(
-            "chmod 700 '$loader' 2>/dev/null",
-            "'$loader' --ko '${env.koPath}' --conf '${env.confPath}' " +
+            "'$loader' --ko '${env.koPath}' --table '${env.confPath}' " +
                 "--slide '0x${env.slide.toString(16)}' 2>&1",
         )
     }
