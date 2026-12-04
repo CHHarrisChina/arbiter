@@ -60,10 +60,33 @@ object StaticManagerCatalog {
     }
 
     /**
+     * 标准 GKI 的 8 个 KMI（各管理器沿用的标配档位）。
+     *
+     * 我们的漏洞链实际只覆盖 android13-5.10 ~ android17-6.18 这 7 档，
+     * android12-5.10 的 KO 照样打包（资源层覆盖全），但漏洞本身可能不支持。
+     */
+    val KO_KMIS: List<String> = listOf(
+        "android12-5.10",
+        "android13-5.10",
+        "android13-5.15",
+        "android14-5.15",
+        "android14-6.1",
+        "android15-6.6",
+        "android16-6.12",
+        "android17-6.18",
+    )
+
+    /** 生成某个管理器的 8 档 KO 路径映射（assets 内相对路径）。 */
+    private fun koMapFor(pkg: String): Map<String, String> =
+        KO_KMIS.associateWith { "ko/generic/$pkg/$it/kernelsu.ko" }
+
+    /**
      * 支持清单。
      *
-     * ⚠️ **目前只有 KernelSU 官方版有 KO**（`kernelsu-prague.ko`，版本 3.3.1）。
-     * 其余条目的 KO 都还没准备，所以状态是「缺 KO」——这是真实情况，不粉饰。
+     * ⚠️ **静态路线必须同时锁管理器和版本**：KO 是某个管理器版本编出来的，
+     * 装在更新的管理器上会被它的 userspace 判成「内核需要更新」——
+     * 这不是我们填符号填得对不对的问题，是管理器和 KO 之间的版本契约。
+     * 所以 [Support.requiredVersion] 必须精确，不符直接拒绝，不给"试试看"的机会。
      *
      * 用户会在验证仓库可用性后补充网盘镜像链接。
      */
@@ -99,11 +122,12 @@ object StaticManagerCatalog {
         Support(
             pkg = "com.sukisu.nova",
             label = "SukiSU Nova",
-            requiredVersion = "4.3.0",
-            koByKmi = emptyMap(),
-            githubUrl = "https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases",
+            // KO 取自 v3.0.0 的 Release，管理器和它必须同版本
+            requiredVersion = "3.0.0",
+            koByKmi = koMapFor("com.sukisu.nova"),
+            githubUrl = "https://github.com/SukiSU-Nova/SukiSU-Nova/releases",
             mirrorUrl = null,
-            note = "支持但 KO 未准备",
+            note = "8 档 KMI 官方 KO 已随包；静态 + late-load 均可",
         ),
         Support(
             pkg = "dev.maplesu.manager",
@@ -116,12 +140,15 @@ object StaticManagerCatalog {
         ),
         Support(
             pkg = "com.xecpro.kernel",
-            label = "XEC",
-            requiredVersion = null,
-            koByKmi = emptyMap(),
-            githubUrl = null,
+            label = "XEC / Ultra",
+            // KO 取自 v31457-ddce6f8a 的 Release，版本不符会被它的 userspace 拒绝
+            requiredVersion = "31457",
+            koByKmi = koMapFor("com.xecpro.kernel"),
+            githubUrl = "https://github.com/byBOOK10086/XECKernelPro/releases",
             mirrorUrl = null,
-            note = "内部版 · 无公开来源，且 APK 内不含 KO",
+            // late-load 对它无效：ksud 期望 KO 已在指定目录，投放不进去。
+            // 已由 KsudLateLoadExecutor 的 LATE_LOAD_UNSUPPORTED 提前拦掉。
+            note = "8 档 KMI 官方 KO 已随包；仅静态（late-load 无法投放 KO）",
         ),
         Support(
             pkg = "com.sevenk.core",

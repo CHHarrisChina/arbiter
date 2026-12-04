@@ -130,9 +130,26 @@ class KsudLateLoadExecutor : KoRouteExecutor {
             "assets/kernelsu.ko",
             "lib/arm64-v8a/kernelsu.ko",
         )
+
+        /**
+         * 明确不支持 late-load 的管理器。
+         *
+         * **XEC / Ultra（com.xecpro.kernel）**：它的 ksud 期望 KO 已经躺在自己指定的
+         * 目录里，late-load 只负责触发加载、没法把文件投放进去，所以这条路对它无效。
+         * 虽然它的 Release 现在提供 8 个 KMI 的独立 KO，但只能走静态路线
+         * （由 libarbkold 填符号后 finit_module）。
+         *
+         * 这跟「能力不够」无关，是投放机制对不上 —— 所以在这里提前拦掉，
+         * 而不是等提权完、root shell 起来了才发现加载不了。
+         */
+        private val LATE_LOAD_UNSUPPORTED = setOf("com.xecpro.kernel")
     }
 
     override fun precheck(env: RouteEnv): RouteCheck {
+        if (env.managerPackage != null && env.managerPackage in LATE_LOAD_UNSUPPORTED)
+            return RouteCheck.unavailable(
+                "该管理器的 late-load 无法投放 KO（期望文件已在指定目录），请改用静态路线"
+            )
         if (env.ksudPath.isNullOrBlank())
             return RouteCheck.unavailable("未检测到任何 KSU 系管理器的 ksud")
         if (env.managerPackage.isNullOrBlank())

@@ -144,6 +144,68 @@ native/arbkold.c         9 KB
 
 ---
 
+## 〇·三、2026-12-05 凌晨：管理器 KO 接入（8 KMI × 多家）
+
+### 关键实证：同 KMI 符号集不变、地址全变
+
+用本地三份整机符号表（304 / 317 / 406，同为 6.12.x）对比：
+
+| 符号 | 304 | 317 | 406 |
+|---|---|---|---|
+| `init_task` | 0x824cdb00 | 0x824edb00 | 0x8256d900 |
+| `sysctl_bootid` | 0x82778f08 | 0x8279a008 | 0x8282c1d8 |
+| `uhid_misc` | 0x8262b838 | 0x8264b9f8 | 0x826db4d8 |
+
+**符号名完全相同，地址全都不同。** 而 KO 需要的 259 个符号在三个版本里全部命中（零缺失）。
+
+⇒ **结论：1 个 KO（per KMI）+ N 张表（per release）即可覆盖，不需要每个精确内核编一个 KO。**
+
+### 成品 KO 清单（Release 直接提供，无需 DDK）
+
+| 管理器 | 包名 | 成品 | UND 符号 | 表覆盖 |
+|---|---|---|---|---|
+| **SukiSU Nova** | `com.sukisu.nova` | ✅ 8 KMI | 259 | 259/259 |
+| **XEC / Ultra** | `com.xecpro.kernel` | ✅ 8 KMI | 276 | 276/276 |
+| KernelSU 官方 | `me.weishu.kernelsu` | ✅ 8 KMI | 待验 | 待验 |
+| KernelSU-Next | `com.rifsxd.ksunext` | ✅ 8 KMI | 待验 | 待验 |
+| 7kimisu | — | ❌ 无 | — | 需 DDK |
+| MikSU | — | ❌ 无 | — | 需 DDK |
+| FinaSU | — | ❌ 无 | — | 需 DDK |
+| Pseudo-SterSU | — | ❌ 无 | — | 需 DDK |
+| MapleSU | — | ⚠️ 只有 manager-inputs 包 | — | 需研究（SK Root，非 KSU 分支） |
+
+已打包：`assets/ko/generic/<pkg>/<kmi>/kernelsu.ko`（Nova 8 + XEC 8）。
+
+### XEC 只能静态（用户实测确认）
+
+> XEC 的 ko 文件有，但仍只能静态支持，因为 late-load 路线没有办法把 ko 文件放到它指定的位置。
+
+而且**它随版本更新内核也变**，旧 KO 不能给新管理器用。
+
+所以 `KsudLateLoadExecutor.precheck` 加了黑名单，提前拦住，不等提权完才发现：
+
+```kotlin
+private val LATE_LOAD_UNSUPPORTED = setOf("com.xecpro.kernel")
+```
+
+### 官方 KO 的 vermagic 与目标不一致
+
+```
+Nova / XEC 的 android16-6.12 KO:  vermagic=6.12.76-4k SMP preempt mod_unload modversions
+本机内核:                         6.12.69-android16-6-...
+```
+
+同一 KMI 的小版本差异。用 `finit_module` 的 flags 跳过检查：
+
+```c
+finit_module(fd, "", MODULE_INIT_IGNORE_VERMAGIC)
+```
+
+不去改 KO 里的 vermagic 字符串——目标 release 比原始串长，段内放不下。
+符号已填成 `SHN_ABS`，不依赖内核解析，所以只跳 vermagic、保留 modversions 作额外保险。
+
+---
+
 ## 一、当前能做什么
 
 | 能力 | 状态 | 说明 |
