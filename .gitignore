@@ -6,7 +6,9 @@ local.properties
 *.keystore
 *.log
 
-# assets：只保留链数据（偏移表 / KO），其余不入库。
+# assets：只保留链数据（偏移表 / KO / 全量符号表），其余不入库。
 # 之前整目录忽略，导致换台机器后偏移表全丢 —— 那是核心资产，必须跟源码一起走。
 app/src/main/assets/*
 !app/src/main/assets/chains/
+# 整机全量符号表（约 6MB）与提权表模板：筛选器的原料，同样是核心资产
+!app/src/main/assets/offsets-src/
