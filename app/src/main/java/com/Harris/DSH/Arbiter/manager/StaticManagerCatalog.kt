@@ -95,20 +95,19 @@ object StaticManagerCatalog {
             pkg = "me.weishu.kernelsu",
             label = "KernelSU",
             requiredVersion = "3.3.1",
-            // 目前只编了 android16-6.12 这一份；其余 KMI 需要各自 DDK 编译
-            koByKmi = mapOf("android16-6.12" to "kernelsu-prague.ko"),
+            koByKmi = koMapFor("me.weishu.kernelsu"),
             githubUrl = "https://github.com/tiann/KernelSU/releases",
             mirrorUrl = null,
-            note = "官方版 · KO 已随 App 打包，已验证可加载",
+            note = "官方版 · 8 档 KMI 官方 KO 已随包，已验证符号全命中",
         ),
         Support(
             pkg = "com.rifsxd.ksunext",
             label = "KernelSU Next",
             requiredVersion = "3.4.2",
-            koByKmi = emptyMap(),
+            koByKmi = koMapFor("com.rifsxd.ksunext"),
             githubUrl = "https://github.com/KernelSU-Next/KernelSU-Next/releases",
             mirrorUrl = null,
-            note = "支持但 KO 未准备",
+            note = "8 档 KMI 官方 KO 已随包，已验证符号全命中",
         ),
         Support(
             pkg = "com.sukisu.ultra",
@@ -174,4 +173,50 @@ object StaticManagerCatalog {
 
     /** 当前真正可用的（有 KO 的）。 */
     fun ready(): List<Support> = SUPPORTS.filter { it.state == State.Ready }
+
+    /** 静态路线可用性判定结果。 */
+    data class Availability(
+        val ok: Boolean,
+        /** 不可用的原因，直接给用户看；可用时为 null。 */
+        val reason: String? = null,
+        /** 可用时：assets 内的 KO 相对路径。 */
+        val koAsset: String? = null,
+    )
+
+    /**
+     * 判定「这个管理器 + 这个 KMI + 这个已装版本」能不能走静态路线。
+     *
+     * 三个维度都必须对上，缺一不可：
+     *
+     * 1. **管理器在清单里** —— 没验证过的管理器不给"试试看"的机会
+     * 2. **KMI 有对应 KO** —— KO 的 vermagic 与结构布局绑定 KMI，跨 KMI 必崩内核
+     * 3. **版本精确匹配** —— KO 是某个管理器版本编出来的，装到更新的管理器上，
+     *    它的 userspace 会判成「内核需要更新」。这不是我们填符号的问题，
+     *    是管理器和 KO 之间的版本契约，所以必须在这里拦。
+     *
+     * 版本比较用双向前缀匹配：各家 versionName 格式不统一
+     * （有的写 `3.3.1`、有的写 `v31457-ddce6f8a`），完全相等会误杀。
+     */
+    fun evaluate(pkg: String, installedVersion: String?, kmi: String?): Availability {
+        val s = find(pkg) ?: return Availability(false, "该管理器不在静态支持清单里")
+        if (kmi.isNullOrBlank()) return Availability(false, "未识别本机 KMI")
+        val ko = s.koByKmi[kmi]
+            ?: return Availability(
+                false,
+                "该管理器没有 ${kmi} 这一档的 KO（只备了 ${s.koByKmi.size} 档）"
+            )
+        val need = s.requiredVersion
+        if (need != null) {
+            if (installedVersion.isNullOrBlank())
+                return Availability(false, "读不到已装管理器的版本号，无法确认 KO 是否匹配")
+            val match = installedVersion.startsWith(need) || need.startsWith(installedVersion)
+            if (!match)
+                return Availability(
+                    false,
+                    "版本不符：KO 对应 v$need，已装 v$installedVersion。" +
+                        "静态路线不能跨管理器版本（会被判成需要更新内核）"
+                )
+        }
+        return Availability(true, koAsset = ko)
+    }
 }
