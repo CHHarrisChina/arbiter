@@ -1335,6 +1335,11 @@ fun AppRoot(
                                     // SO 是否明确报了「未命中」（而不是 KO 加载失败）。
                                     // 两者补救动作不同：未命中要重启后重试，KO 失败要换路线。
                                     var soMiss = false
+                                    // root shell 自报的模块数（late-load 验证用）。
+                                    // 不能用新通道去查：此刻 Shevery 正被 SO 的 root shell 占着，
+                                    // execFast 新开一次交易拿不到干净输出，会误判成「未加载」。
+                                    val arbvMod = java.util.concurrent.atomic.AtomicInteger(-1)
+                                    val awaitingArbv = java.util.concurrent.atomic.AtomicBoolean(false)
                                     // 动态路线：一旦看到 root shell 就绪，立刻把 late-load 喂进去。
                                     // SO 的 child 在 ROOT_CHILD_HOLD_PASS 之后 exec sh -i，
                                     // 此时 stdin 归我们接管；SO 一退出 root 就没了，所以必须抢在这个窗口。
@@ -1351,6 +1356,16 @@ fun AppRoot(
                                                 soMiss = true
                                             }
                                             exploitLog = exploitLog + line
+                                            // 解析 root shell 自报的模块数
+                                            if (line.contains("---ARBV---")) {
+                                                awaitingArbv.set(true)
+                                            } else if (awaitingArbv.get()) {
+                                                val n = line.trim().toIntOrNull()
+                                                if (n != null) {
+                                                    arbvMod.set(n)
+                                                    awaitingArbv.set(false)
+                                                }
+                                            }
                                             logWrite(line)
 
                                             // shell 提示符出现 = sh -i 已接管 stdin
@@ -1405,20 +1420,31 @@ fun AppRoot(
                                                                 "→ late-load 已下发，等待模块就绪…"
                                                             logWrite("→ late-load 已下发，轮询验证")
 
-                                                            // 轮询验证。
-                                                            // 之前发完命令就干等 onExit，但交互模式下
-                                                            // SO 的 root shell 一直等输入、永不退出，
-                                                            // onExit 不触发 → 提权永远卡在 Running。
+                                                            // 轮询验证：让 root shell 自己数模块。
+                                                            //
+                                                            // 不能用 ChainEngine.verify() 开新通道去查 ——
+                                                            // 此刻 Shevery 正被 SO 的 root shell 占着，
+                                                            // execFast 新开一次交易拿不到干净输出，
+                                                            // 结果就是「模块明明加载了却报未确认」。
                                                             var koOk = false
-                                                            for (i in 1..12) {
-                                                                kotlinx.coroutines.delay(1500)
+                                                            for (i in 1..10) {
+                                                                ExploitRunner.writeRaw(
+                                                                    "echo '---ARBV---'; " +
+                                                                        "grep -cE 'kernelsu|kpm|ksu' " +
+                                                                        "/proc/modules 2>/dev/null || true"
+                                                                )
+                                                                kotlinx.coroutines.delay(2000)
+                                                                val n = arbvMod.get()
+                                                                if (n > 0) { koOk = true; break }
+                                                                logWrite("  验证 $i/10：模块数=${if (n < 0) "未回" else n}")
+                                                            }
+                                                            // 兜底：root shell 没报上来时，再用独立通道试一次
+                                                            if (!koOk) {
                                                                 koOk = runCatching {
                                                                     com.Harris.DSH.Arbiter.chainrunner
                                                                         .ChainEngine.verify()
                                                                 }.getOrDefault(false)
-                                                                if (koOk) break
-                                                                if (i % 3 == 0) exploitLog =
-                                                                    exploitLog + "  验证中 $i/12…"
+                                                                logWrite("  兜底独立通道验证：${if (koOk) "通过" else "未通过"}")
                                                             }
 
                                                             soFinished = true
