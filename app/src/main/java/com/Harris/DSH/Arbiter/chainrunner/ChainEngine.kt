@@ -250,10 +250,18 @@ object ChainEngine {
         sb.append("export ARB_OFFSETS_TEXT=\"\$(printf %s \"\$ARB_B64\" | base64 -d)\"\n")
         sb.append("unset ARB_B64\n")
 
-        // 动态路线下 SO 不加载 KO，就不要传一个不存在的路径进去
-        if (!cfg.dynamic) sb.append("export KSU_MODULE=").append(quote(koPath)).append("\n")
+        // KO 一律由 App 层在 root shell 里注入：
+        //   动态 → 管理器的 ksud late-load
+        //   静态 → 独立的 libarbkold 加载器
+        // SO 只负责提权到 root 并交棒。这样 SO 结尾保持纯粹 ——
+        // 一旦它在 root shell 之后还执行自己的动作，late-load 路线就没法用了。
+        sb.append("export ARB_SKIP_KO=1\n")
+        if (!cfg.dynamic) {
+            // 静态路线的 KO 路径仍然告诉 SO（日志里会打印 ksu_module_path），
+            // 但 SO 不会加载它，真正的 finit_module 由 libarbkold 执行。
+            sb.append("export KSU_MODULE=").append(quote(koPath)).append("\n")
+        }
         if (!interactive) sb.append("export PRAGUE_NO_SHELL=1\n")
-        if (cfg.dynamic) sb.append("export ARB_SKIP_KO=1\n")
         // changed>0（受控写命中了伪造页但 boot_id 没匹配）时继续跑下一轮，
         // 而不是挂起等人工 kill。实测这种"打中了没打透"比完全落空更接近命中；
         // 代价是失败后内核可能留有半改状态，可能需要重启。

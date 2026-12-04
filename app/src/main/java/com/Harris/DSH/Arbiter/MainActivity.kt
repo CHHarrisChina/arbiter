@@ -1443,11 +1443,16 @@ fun AppRoot(
 
                                     // ---- 4. 跑链（日志流式推到首页下方日志区）----
                                     val cmd = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
-                                        // 动态路线走交互模式：不设 PRAGUE_NO_SHELL，
-                                        // 让 SO 的 child 变成 uid=0 的 sh，App 才能接管它跑 late-load
+                                        // 两条路线都必须留 root shell：
+                                        //   SO 恒带 ARB_SKIP_KO=1，只负责提权，KO 全由 App 注入。
+                                        //   动态 → 喂 ksud late-load
+                                        //   静态 → 喂 libarbkold 加载器
+                                        // 原来静态走非交互模式（PRAGUE_NO_SHELL=1），
+                                        // SO 打印完结论就退出，root 立刻消失，App 根本没机会注入 ——
+                                        // 那正是静态链条断掉的原因。
                                         .launchCommand(
                                             soPath, offsets, koFile.absolutePath, cfg,
-                                            interactive = execDynamic,
+                                            interactive = true,
                                         )
                                     log("→ 启动提权链…（命令 ${cmd.length} 字节）")
                                     // 命令体几乎全是 base64，打全了会把日志淹掉，
@@ -1468,6 +1473,10 @@ fun AppRoot(
                                     // 会先打 HOOVER_OFF，然后永远不再输出。App 层干等 onExit
                                     // 会一直卡在「正在提权」，所以这里放个定时器兜住。
                                     var hooverWatchdog: kotlinx.coroutines.Job? = null
+                                    // SO 在 root shell 里导出的 KASLR slide。
+                                    // 静态路线的 KO 加载器必须用它把表里的基址变成实际地址。
+                                    val detectedSlide = java.util.concurrent.atomic.AtomicLong(0L)
+                                    var staticLoadSent = false
                                     // root shell 自报的模块数（late-load 验证用）。
                                     // 不能用新通道去查：此刻 Shevery 正被 SO 的 root shell 占着，
                                     // execFast 新开一次交易拿不到干净输出，会误判成「未加载」。
@@ -1530,6 +1539,67 @@ fun AppRoot(
                                                 }
                                             }
                                             logWrite(line)
+
+                                            // 抓 SO 导出的 KASLR slide（静态路线的 KO 加载器要用）
+                                            if (line.contains("ARB_SLIDE=")) {
+                                                Regex("ARB_SLIDE=(0x[0-9a-fA-F]+)")
+                                                    .find(line)
+                                                    ?.groupValues?.get(1)
+                                                    ?.toULongOrNull(16)
+                                                    ?.let { detectedSlide.set(it.toLong()) }
+                                            }
+
+                                            // ---- 静态路线：root shell 起来后调独立 KO 加载器 ----
+                                            // libarbkold 读 App 层筛好的符号表，把 KO 的 SHN_UNDEF
+                                            // 填成 SHN_ABS + (表地址 + slide)，再 finit_module。
+                                            // SO 全程不参与 KO（它带 ARB_SKIP_KO=1）。
+                                            if (!execDynamic && !staticLoadSent &&
+                                                detectedSlide.get() != 0L &&
+                                                (line.contains("interactive root child") ||
+                                                    line.contains("ARB_SLIDE="))
+                                            ) {
+                                                staticLoadSent = true
+                                                scope.launch {
+                                                    kotlinx.coroutines.delay(1200)
+                                                    val mTag = com.Harris.DSH.Arbiter.chainrunner
+                                                        .OffsetTableFilter.modelTag()
+                                                    val rTag = com.Harris.DSH.Arbiter.chainrunner
+                                                        .OffsetTableFilter.releaseTag(
+                                                            effectiveProfile.kernel
+                                                        )
+                                                    val koTbl = java.io.File(
+                                                        com.Harris.DSH.Arbiter.chainrunner
+                                                            .OffsetTableFilter.runtimeDir(ctx),
+                                                        com.Harris.DSH.Arbiter.chainrunner
+                                                            .OffsetTableFilter.koTableName(
+                                                                mTag, rTag, koFile.name
+                                                            ),
+                                                    )
+                                                    val loader = java.io.File(
+                                                        ctx.applicationInfo.nativeLibraryDir,
+                                                        "libarbkold.so",
+                                                    )
+                                                    if (!(koTbl.exists() && koTbl.length() > 0L) ||
+                                                        !loader.exists()
+                                                    ) {
+                                                        exploitLog = exploitLog +
+                                                            "❌ 静态加载前置缺失：" +
+                                                            "表=${koTbl.exists()} loader=${loader.exists()}"
+                                                        logWrite("❌ 静态加载前置缺失")
+                                                        return@launch
+                                                    }
+                                                    val slideHex = detectedSlide.get()
+                                                        .toULong().toString(16)
+                                                    val c1 = "'${loader.absolutePath}' " +
+                                                        "--ko '${koFile.absolutePath}' " +
+                                                        "--table '${koTbl.absolutePath}' " +
+                                                        "--slide '0x$slideHex' 2>&1"
+                                                    exploitLog = exploitLog +
+                                                        "→ 调用 KO 加载器（slide=0x$slideHex）"
+                                                    logWrite("→ 静态 KO 加载开始")
+                                                    ExploitRunner.writeRaw(c1)
+                                                }
+                                            }
 
                                             // shell 提示符出现 = sh -i 已接管 stdin
                                             if (execDynamic && !lateLoadSent &&
