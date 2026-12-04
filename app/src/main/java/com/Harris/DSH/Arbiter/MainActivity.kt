@@ -1207,6 +1207,35 @@ fun AppRoot(
                                             }
                                         }
                                         p("")
+                                        // slab 水位预警。
+                                        //
+                                        // 实测对比：成功那轮 drain 走 SLAB_DRAIN_PASS（active 864）
+                                        // 平稳降下来；失败那轮走 SLAB_DRAIN_SLOW，
+                                        // first=8896 一路只降到 min=1088，之后 stage1 建桥必然失败，
+                                        // 而 bridge 不可重入 —— 重跑 stage0 也救不回来，只能重启。
+                                        //
+                                        // 放在 App 层而不是 SO 里：只读 /proc/slabinfo 一条命令，
+                                        // 不动链的逻辑，四条链通用（GKI 的 slab 行为一致）。
+                                        val slabLine = com.Harris.DSH.Arbiter.SessionExec
+                                            .run("grep posix_timers_cache /proc/slabinfo", 3000)
+                                        val fields = slabLine?.lineSequence()
+                                            ?.firstOrNull { it.startsWith("posix_timers_cache") }
+                                            ?.trim()?.split(Regex("\\s+"))
+                                        if (fields != null && fields.size >= 3) {
+                                            val act = fields[1].toIntOrNull() ?: 0
+                                            val tot = fields[2].toIntOrNull() ?: 0
+                                            val verdict = when {
+                                                tot < 300 ->
+                                                    "⚠ 偏小 —— drain 可能从「挤出空闲」退化成「从零扩建」，命中率低"
+                                                tot > 1400 ->
+                                                    "⚠ 偏大 —— 可能存在堆积残留，drain 易走慢路径，建议重启后再试"
+                                                else -> "正常"
+                                            }
+                                            p("→ slab 水位：posix_timers active=$act total=$tot（$verdict）")
+                                            p("   阈值是经验值：<300 会退化，>1400 容易踩 SLAB_DRAIN_SLOW")
+                                        } else {
+                                            p("→ slab 水位：读取失败（不阻断，继续）")
+                                        }
                                         p("✅ 前置检查通过 —— 再点「开始提权」执行")
                                         preflightOk = true
                                         preflightDone = true
