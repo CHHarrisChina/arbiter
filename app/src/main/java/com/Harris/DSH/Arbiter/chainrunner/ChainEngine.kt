@@ -68,6 +68,17 @@ object ChainEngine {
          * 不加这个字段的话，无论挑中哪张表，实际加载的永远是 assets 里的默认表。
          */
         val offsetsText: String? = null,
+        /**
+         * 目标管理器包名 + 本机 KMI。
+         *
+         * 两者都给且走静态路线时，KO 从 `files/ko/generic/<pkg>/<kmi>/kernelsu.ko` 取，
+         * 也就是管理系统按 KMI 编的官方版本 —— 这类 KO 覆盖同一 KMI 下的所有小版本
+         * （6.12.69 / 6.12.76 通用），vermagic 由加载器跳过检查。
+         *
+         * 为空时回落到专用链魔改 KO（随包携带、只对某条链成立）。
+         */
+        val managerPkg: String? = null,
+        val kmi: String? = null,
     )
 
     data class Outcome(
@@ -180,8 +191,17 @@ object ChainEngine {
      * 路径通过 `KSU_MODULE` 环境变量传给 SO（源码 L5442-5447 已支持）。
      */
     fun prepareKo(ctx: Context, cfg: Config): File {
-        // 专用链魔改 KO 放独立空间：files/ko/dedicated/<chainId>/
-        // 不与通用管理器的 KO（files/ko/generic/<pkg>/<kmi>/）混在一起
+        // 静态 + 通用管理器：按本机 KMI 取官方 KO。
+        // 同一 KMI 下的小版本（6.12.69 / 6.12.76）通用，vermagic 由加载器跳过检查。
+        if (!cfg.dynamic && cfg.managerPkg != null && cfg.kmi != null) {
+            KoStore.seedGenericFromAssets(ctx, cfg.managerPkg)
+            val g = KoStore.genericKo(ctx, cfg.managerPkg, cfg.kmi)
+            if (g.exists() && g.length() > 0L) {
+                runCatching { g.setReadable(true, false) }
+                return g
+            }
+        }
+        // 回落到专用链魔改 KO：files/ko/dedicated/<chainId>/
         val ko = KoStore.dedicatedKo(ctx, cfg.chainId, cfg.koAssetName)
         if (!ko.exists() || ko.length() == 0L) {
             ctx.assets.open(cfg.koAssetName).use { input ->

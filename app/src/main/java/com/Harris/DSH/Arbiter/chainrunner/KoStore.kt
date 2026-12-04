@@ -94,6 +94,45 @@ object KoStore {
     /* ---------------- 从 assets 部署 ---------------- */
 
     /**
+     * 把打包在 `assets/ko/generic/<pkg>/<kmi>/kernelsu.ko` 的通用 KO 播种到私有目录。
+     *
+     * 8 个 KMI 一次全铺下去：磁盘上只有 5 MB 左右，换来的是「换设备不用重新打包」。
+     * 已存在且非空就跳过——这个目录 root 会读，不要每次启动都重写。
+     *
+     * @return 播种成功的 KMI 个数
+     */
+    fun seedGenericFromAssets(ctx: Context, pkg: String): Int {
+        var n = 0
+        val kmis = runCatching {
+            ctx.assets.list("ko/generic/$pkg")?.toList() ?: emptyList()
+        }.getOrDefault(emptyList())
+        for (kmi in kmis) {
+            val asset = "ko/generic/$pkg/$kmi/kernelsu.ko"
+            val dest = genericKo(ctx, pkg, kmi)
+            val ok = runCatching {
+                if (!dest.exists() || dest.length() == 0L) {
+                    dest.parentFile?.mkdirs()
+                    ctx.assets.open(asset).use { input ->
+                        dest.outputStream().use { out -> input.copyTo(out) }
+                    }
+                }
+                runCatching { dest.setReadable(true, false) }
+                dest.exists() && dest.length() > 0
+            }.getOrDefault(false)
+            if (ok) n++
+        }
+        return n
+    }
+
+    /** 本机私有目录里已经铺好了哪些 KMI。 */
+    fun availableKmis(ctx: Context, pkg: String): List<String> =
+        runCatching {
+            File(root(ctx), "generic/$pkg").listFiles()
+                ?.filter { it.isDirectory && File(it, "kernelsu.ko").isFile }
+                ?.map { it.name }?.sorted() ?: emptyList()
+        }.getOrDefault(emptyList())
+
+    /**
      * 把打包装进 APK 的 KO 解到指定位置。
      *
      * 已存在且非空就跳过 —— 这个目录会被 root 读过，不要每次启动都重写。

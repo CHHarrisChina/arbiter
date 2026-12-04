@@ -189,6 +189,20 @@ static int patch_module(unsigned char *image, size_t size, int *patched, int *mi
     return 0;
 }
 
+/*
+ * finit_module 的 flags。
+ *
+ * 官方 KO 的 vermagic 是编译时的精确内核（如 6.12.76-4k SMP preempt ...），
+ * 和目标设备（6.12.69-android16-...）必然不同 —— 同一 KMI 下小版本差异就是这么来的。
+ * 而 GKI 承诺同 KMI 的符号 ABI 稳定，所以这里跳过 vermagic 检查是安全的；
+ * 真正的符号地址由我们填的 SHN_ABS 决定，不依赖内核解析。
+ *
+ * 不去改 KO 里的 vermagic 字符串：目标 release 比原始串长得多，
+ * 段内长度不够放，改起来要么截断要么搬段，得不偿失。
+ */
+#define MODULE_INIT_IGNORE_MODVERSIONS 1
+#define MODULE_INIT_IGNORE_VERMAGIC 2
+
 static int load_via_memfd(unsigned char *image, size_t size) {
     int fd = (int)syscall(SYS_memfd_create, "arbko", 1U);
     size_t done = 0;
@@ -212,8 +226,12 @@ static int load_via_memfd(unsigned char *image, size_t size) {
         close(fd);
         return -1;
     }
-    result = (int)syscall(SYS_finit_module, fd, "", 0);
-    printf("KO_FINIT_MODULE result=%d errno=%d\n", result, result ? errno : 0);
+    /* 只跳过 vermagic：符号已由我们填成 SHN_ABS，不需要内核再解析，
+       所以不必开 IGNORE_MODVERSIONS（保留 CRC 校验作为额外保险）。 */
+    result = (int)syscall(SYS_finit_module, fd, "",
+                          MODULE_INIT_IGNORE_VERMAGIC);
+    printf("KO_FINIT_MODULE result=%d errno=%d flags=IGNORE_VERMAGIC\n", result,
+           result ? errno : 0);
     close(fd);
     return result;
 }

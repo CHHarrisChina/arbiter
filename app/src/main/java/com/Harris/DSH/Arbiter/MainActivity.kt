@@ -1162,6 +1162,12 @@ fun AppRoot(
                                             offsetsText = runCatching {
                                                 java.io.File(tbl.path).readText()
                                             }.getOrNull(),
+                                            // 静态路线按 KMI 取管理器的官方 KO（同 KMI 跨小版本通用）
+                                            managerPkg = execManager,
+                                            kmi = runCatching {
+                                                com.Harris.DSH.Arbiter.manager.KsudDetector
+                                                    .kmiFromRelease(effectiveProfile.kernel)
+                                            }.getOrNull(),
                                         )
                                         val soP = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
                                             .prepareSo(ctx, pfCfg).getOrElse { e ->
@@ -1405,6 +1411,12 @@ fun AppRoot(
                                         dynamic = execDynamic,
                                         // 专用链的 KO 落到独立目录，不跟通用 KO 混
                                         chainId = "$platform-" + cve.substringAfterLast('-'),
+                                        // 静态路线按 KMI 取管理器的官方 KO
+                                        managerPkg = execManager,
+                                        kmi = runCatching {
+                                            com.Harris.DSH.Arbiter.manager.KsudDetector
+                                                .kmiFromRelease(effectiveProfile.kernel)
+                                        }.getOrNull(),
                                         // 优先用筛选器生成的提权表（offsets-runtime/）。
                                         // 那张表是用整机全量符号表重算过符号地址的，
                                         // 模板里可能存在别的内核版本残留值。

@@ -12,3 +12,5 @@ app/src/main/assets/*
 !app/src/main/assets/chains/
 # 整机全量符号表（约 6MB）与提权表模板：筛选器的原料，同样是核心资产
 !app/src/main/assets/offsets-src/
+# 通用 KO：按 管理器 × KMI 分区的那 8 个官方版本（同 KMI 跨小版本通用）
+!app/src/main/assets/ko/
