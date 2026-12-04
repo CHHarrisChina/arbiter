@@ -131,11 +131,14 @@ object StaticManagerCatalog {
         Support(
             pkg = "dev.maplesu.manager",
             label = "MapleSU",
-            requiredVersion = null,
-            koByKmi = emptyMap(),
-            githubUrl = null,
+            requiredVersion = "5.2.1",
+            koByKmi = koMapFor("dev.maplesu.manager"),
+            githubUrl = "https://github.com/FengQiuFQ/MapleSU/releases",
             mirrorUrl = null,
-            note = "未验证，无公开仓库记录",
+            // SK Root 方案，不是 KSU 分支：内核侧用 maplesu_ultra_bridge（bridge.ko）
+            // 代替 kernelsu.ko。符号结构与 KSU 系一致（同样 modversions），
+            // 实测 6.12 那份 UND 133 个全部能在整机表里命中。
+            note = "SK Root 方案 · 8 档 bridge.ko 已随包（每档按 vermagic 映射）",
         ),
         Support(
             pkg = "com.xecpro.kernel",
