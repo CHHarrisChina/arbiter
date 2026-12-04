@@ -1184,6 +1184,31 @@ fun AppRoot(
                                             p("✅ KO：${koR.name}（${koR.length()} 字节）")
                                             p("   路径：ko/dedicated/${pfCfg.chainId}/${koR.name}")
 
+                                            // 静态路线才需要 KO 符号表：扫 KO 的 SHN_UNDEF，
+                                            // 从整机全量表里筛出它需要的那些地址。
+                                            val koPrep = runCatching {
+                                                com.Harris.DSH.Arbiter.chainrunner.OffsetTableFilter
+                                                    .prepareKoOnly(
+                                                        ctx,
+                                                        com.Harris.DSH.Arbiter.chainrunner
+                                                            .OffsetTableFilter.modelTag(),
+                                                        com.Harris.DSH.Arbiter.chainrunner
+                                                            .OffsetTableFilter.releaseTag(pfCfg.let {
+                                                                effectiveProfile.kernel
+                                                            }),
+                                                        koR,
+                                                    )
+                                            }.getOrElse { e ->
+                                                p("❌ KO 表生成失败：${e.message}")
+                                                preflightDone = true
+                                                return@launch
+                                            }
+                                            p("✅ KO 表：${koPrep.file?.name ?: "无"}" +
+                                                "（${koPrep.symbolCount} 符号，缺 ${koPrep.missing.size}）")
+                                            if (koPrep.missing.isNotEmpty()) {
+                                                p("   ⚠ 缺失示例：${koPrep.missing.take(3).joinToString()}")
+                                            }
+
                                             // KO 与版本强绑定：新版管理器会校验模块版本，
                                             // 版本不符会被直接拒绝（提示需要更新内核），所以提前拦。
                                             val mgrPkg = execManager
@@ -1207,7 +1232,35 @@ fun AppRoot(
                                             }
                                         }
                                         p("")
-                                        // slab 水位预警。
+                                        // 用整机全量符号表筛出提权表（结构偏移沿用模板，
+                                        // 只重算符号类字段）。成品写到 offsets-runtime/。
+                                        val tblModel = com.Harris.DSH.Arbiter.chainrunner
+                                            .OffsetTableFilter.modelTag()
+                                        val tblRelease = com.Harris.DSH.Arbiter.chainrunner
+                                            .OffsetTableFilter.releaseTag(effectiveProfile.kernel)
+                                        val explPrep = runCatching {
+                                            // 首次运行：把 assets 里的 6MB 全量表解压到 offsets-src/
+                                            // （BootIMG 解析器写进来的新表不会被覆盖）
+                                            val src = com.Harris.DSH.Arbiter.chainrunner
+                                                .OffsetTableFilter.ensureSources(
+                                                    ctx, tblModel, tblRelease
+                                                )
+                                            if (src == null) error("全量符号表解压失败")
+                                            com.Harris.DSH.Arbiter.chainrunner.OffsetTableFilter
+                                                .prepareExploitOnly(
+                                                    ctx, tblModel, tblRelease,
+                                                    java.io.File(tbl.path).readText(),
+                                                )
+                                        }.getOrElse { e ->
+                                            p("❌ 提权表生成失败：${e.message}")
+                                            preflightDone = true
+                                            return@launch
+                                        }
+                                        p("✅ 提权表：${explPrep.first.name}" +
+                                            "（${explPrep.first.length()} 字节，缺 ${explPrep.second.size}）")
+                                        if (explPrep.second.isNotEmpty()) {
+                                            p("   ⚠ 缺失：${explPrep.second.joinToString()}")
+                                        }
                                         //
                                         // 实测对比：成功那轮 drain 走 SLAB_DRAIN_PASS（active 864）
                                         // 平稳降下来；失败那轮走 SLAB_DRAIN_SLOW，
@@ -1340,9 +1393,30 @@ fun AppRoot(
                                         dynamic = execDynamic,
                                         // 专用链的 KO 落到独立目录，不跟通用 KO 混
                                         chainId = "$platform-" + cve.substringAfterLast('-'),
-                                        // 把挑中的那张表的内容带进来，否则永远加载默认基线表
+                                        // 优先用筛选器生成的提权表（offsets-runtime/）。
+                                        // 那张表是用整机全量符号表重算过符号地址的，
+                                        // 模板里可能存在别的内核版本残留值。
                                         offsetsText = runCatching {
-                                            java.io.File(table.path).readText()
+                                            val rtModel = com.Harris.DSH.Arbiter.chainrunner
+                                                .OffsetTableFilter.modelTag()
+                                            val rtRel = com.Harris.DSH.Arbiter.chainrunner
+                                                .OffsetTableFilter.releaseTag(
+                                                    effectiveProfile.kernel
+                                                )
+                                            val rt = java.io.File(
+                                                com.Harris.DSH.Arbiter.chainrunner
+                                                    .OffsetTableFilter.runtimeDir(ctx),
+                                                com.Harris.DSH.Arbiter.chainrunner
+                                                    .OffsetTableFilter
+                                                    .exploitTableName(rtModel, rtRel),
+                                            )
+                                            if (rt.exists() && rt.length() > 64) {
+                                                log("✅ 提权表：${rt.name}（${rt.length()} 字节）")
+                                                rt.readText()
+                                            } else {
+                                                log("⚠ 无筛选后的提权表，回落到模板 ${table.fileName}")
+                                                java.io.File(table.path).readText()
+                                            }
                                         }.getOrNull(),
                                     )
                                     val soPath = com.Harris.DSH.Arbiter.chainrunner.ChainEngine
