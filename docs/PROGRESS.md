@@ -1,7 +1,80 @@
 # Arbiter 进度文档
 
-> 最后更新：2026-12-04 18:20
+> 最后更新：2026-12-04 19:55
 > 本文件是给人看的进度快照；工程事实以 `AGENTS.md` 为准（该文件较长，正在精简）。
+
+---
+
+## 〇、2026-12-04 晚：偏移表架构重做（重要）
+
+### 问题
+
+之前做了两张表，**都不完整**：
+
+| 表 | 内容 | 缺什么 |
+|---|---|---|
+| `offsets-6.12.69.conf` | 250 条 KO 符号 | 没有 `sysctl_bootid` / `uhid_misc` / `uhid_fops` / `module_direct_base` |
+| `offsets-6.12.69-full.conf` | 67 字段利用偏移 | 只有字段名，没有原始符号名 |
+
+而且表**没打进 APK**（`.gitignore` 把 assets 整个排除了，`offsets-src/` 也没有例外规则）。
+
+### 新方案：整机全量表 + App 层筛选
+
+用户要求：**一张 13 万符号的完整表原样放进去**，SO 与 KO 各自解析时只取自己认识的字段。
+
+技术约束：6MB 无法通过环境变量传给 SO（Linux `MAX_ARG_STRLEN` = 128KB），所以必须在 App 层先筛。
+
+```
+assets/offsets-src/full_prague_6.12.69.conf   整机全量表（130324 条，5.9MB）
+assets/offsets-src/expl-template.conf         提权表模板（67 字段，结构偏移来自 BTF）
+
+files/offsets-src/                            原料区（BootIMG 解析器也写这里）
+  full_<model>_<release>.conf
+  expl-template.conf
+
+files/offsets-runtime/                        成品区（筛选器写出，前置检查读这里）
+  expl_<model>_<release>.conf                 提权表
+  ko_<model>_<release>_<pkg>.conf             静态 KO 表（动态路线不生成）
+```
+
+命名里的 `model` 取指纹第二段（`prague`），`release` 取 `uname -r` 前三段（`6.12.69`）。
+
+### 筛选器 `OffsetTableFilter`
+
+| 方法 | 职责 |
+|---|---|
+| `ensureSources` | 首次运行把 assets 的 6MB 表解压到 `offsets-src/`（已存在则跳过，不覆盖 BootIMG 解析器写的新表） |
+| `prepareExploitOnly` | 模板里的 `link_*` / `direct_*` 用全量表重算；派生值按 `init_task` 推算 |
+| `prepareKoOnly` | 扫 KO 的 `SHN_UNDEF`（Kotlin 解析 ELF64），逐个查全量表 |
+
+派生公式（已用模板实测值反推核对）：
+
+```
+link_zero_r      = init_task + 0x980
+link_cycle_c     = init_task + 0x7b8
+link_cycle_d     = init_task + 0x1450      ← 注意不是 +0x6b0（thread 自身有 0xda0 偏移）
+link_image_base  = _text
+direct_zero_x    = 0xffffff8000000000 + (init_task - _text) + 0x978
+direct_cycle_c   = direct_zero_x
+```
+
+### 已验证
+
+用全量表重算后与模板已有值逐条对比：
+
+```
+符号字段：一致 16 / 不一致 0
+派生值：  direct_zero_x ✔  link_cycle_c ✔  link_cycle_d ✔  link_zero_r ✔
+KO 符号： 需要 225 / 命中 225 / 缺 0
+```
+
+### 待办
+
+- [ ] UI 顺序改成「先选路线 → 再选管理器 → 生成表（带动效）→ 前置检查」
+- [ ] 生成表期间的加载动效（6MB 解压 + 筛要约 1~2 秒，不能让用户空等）
+- [ ] 真机验证：前置检查的两行输出、`offsets-runtime/` 下的成品表
+- [ ] 静态路线的 KO 加载器（`arb-ko-loader`）—— 现在 `StaticKoExecutor` 调的仍是这个不存在的文件
+- [ ] SO 是否要加「从文件读表」的 fallback（若坚持走 env，只能传筛后的小表，这已经是当前做法）
 
 ---
 
