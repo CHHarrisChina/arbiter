@@ -246,7 +246,7 @@ object DeviceProbe {
         dedicatedMatches = DEDICATED_METAS.associate { it.apk to false },
     )
 
-    fun probe(context: Context): DeviceProfile {
+    fun probe(context: Context, suConfirmed: Boolean = false): DeviceProfile {
         val model = android.os.Build.MODEL ?: "未知机型"
         val kernel = readKernelVersion()
         val androidVer = android.os.Build.VERSION.RELEASE ?: "-"
@@ -268,7 +268,7 @@ object DeviceProbe {
         // 提权痕迹检测：不依赖 su 授权 / Shizuku。
         // 之前 hasRoot 写死 false，导致「已提权但没授权」时仍显示「待提权」。
         // 必须传 context：查已装管理器要走 PackageManager，不能用 pm 命令。
-        val rootEv = runCatching { RootEvidence.detect(context) }.getOrNull()
+        val rootEv = runCatching { RootEvidence.detect(context, suConfirmed) }.getOrNull()
 
         return DeviceProfile(
             model = model,

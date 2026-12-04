@@ -432,6 +432,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // 初始化 Shizuku 执行器（懒绑定需要 applicationContext）
         runCatching { ShizukuExecutor.init(this) }
+        // ShellRouter 需要 context 才能确认「包是否还装着」
+        runCatching { com.Harris.DSH.Arbiter.shell.ShellRouter.init(this) }
         // 首次启动：把 assets 里的基线偏移表铺到 files/chains/<CVE>/<platform>/
         // 之后新增表只需丢文件进目录，UI 自动扫描显示，不用改代码
         Thread {
@@ -616,7 +618,10 @@ fun AppRoot(
                     }
                 }
             }
-            val p = runCatching { DeviceProbe.probe(ctx) }.getOrNull()
+            // 这里 rootGranted 还没声明，直接读缓存 —— 已授权过就是 true
+            val p = runCatching {
+                DeviceProbe.probe(ctx, SuBridge.lastGranted(ctx))
+            }.getOrNull()
             val ps = runCatching { PermProbe.probe(ctx) }.getOrNull()
             withContext(Dispatchers.Main.immediate) {
                 if (p != null) profile = p
@@ -804,7 +809,9 @@ fun AppRoot(
                                     ShizukuExecutor.invalidateCache()
                                     StellarExecutor.invalidateCache()
                                     val ps = runCatching { PermProbe.probe(ctx) }.getOrNull()
-                                    val p = runCatching { DeviceProbe.probe(ctx) }.getOrNull()
+                                    val p = runCatching {
+                                        DeviceProbe.probe(ctx, rootGranted)
+                                    }.getOrNull()
                                     withContext(Dispatchers.Main.immediate) {
                                         if (ps != null) permState = ps
                                         if (p != null) profile = p
@@ -977,6 +984,24 @@ fun AppRoot(
                             onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot },
                             onPreviewSuccess = { showSuccessEffect = true },
                             onPreviewFail = { exploitFailReason = it },
+                            onRecheck = {
+                                // 清掉通道探测缓存与 ShellRouter 缓存，再重新探一遍 ——
+                                // 用户刚在管理器 / 无线调试软件里授权完，不该逼他重启 App
+                                com.Harris.DSH.Arbiter.TerminalModes.invalidateProbe()
+                                com.Harris.DSH.Arbiter.shell.ShellRouter.invalidate()
+                                scope.launch {
+                                    val np = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            DeviceProbe.probe(ctx, rootGranted)
+                                        }.getOrNull()
+                                    }
+                                    val nps = withContext(Dispatchers.IO) {
+                                        runCatching { PermProbe.probe(ctx) }.getOrNull()
+                                    }
+                                    if (np != null) profile = np
+                                    if (nps != null) permState = nps
+                                }
+                            },
                         )
                         else -> Box(Modifier.fillMaxSize())
                     }
@@ -1452,6 +1477,10 @@ fun AppRoot(
                                                                 exploitLog = exploitLog +
                                                                     "✅ KO 已加载（late-load 成功）"
                                                                 logWrite("✅ KO 已加载（late-load 成功）")
+                                                                // su 此刻必然可用（内核里已有 KSU），
+                                                                // 回写授权状态，首页三态才会显示「已授权」
+                                                                rootGranted = true
+                                                                SuBridge.rememberGranted(ctx, true)
                                                                 exploiting = true
                                                                 exploitState = ExploitUiState.Done
                                                                 showSuccessEffect = true
@@ -1471,7 +1500,7 @@ fun AppRoot(
                                                             // 用户必须重启 App 才能看到，等于检测失效。
                                                             val np = withContext(Dispatchers.IO) {
                                                                 runCatching {
-                                                                    DeviceProbe.probe(ctx)
+                                                                    DeviceProbe.probe(ctx, true)
                                                                 }.getOrNull()
                                                             }
                                                             val nps = withContext(Dispatchers.IO) {
@@ -4478,6 +4507,8 @@ fun SettingsTab(
     /** 动效预览：不用跑提权就能确认成功/失败动效是否正常 */
     onPreviewSuccess: () -> Unit = {},
     onPreviewFail: (ExploitFailReason) -> Unit = {},
+    /** 重新探测通道与 root 状态（授权完无线调试后手动刷新，不必重启 App） */
+    onRecheck: () -> Unit = {},
 ) {
     var themeMsg by remember { mutableStateOf<String?>(null) }
     Column(
@@ -4517,6 +4548,8 @@ fun SettingsTab(
                     }
                 }
             }
+            Spacer(Modifier.height(10.dp))
+            ArbButton("重新检测设备状态", c.accent, Modifier.fillMaxWidth()) { onRecheck() }
         }
         Spacer(Modifier.height(16.dp))
 

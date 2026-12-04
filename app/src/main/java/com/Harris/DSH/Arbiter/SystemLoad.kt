@@ -110,6 +110,9 @@ private fun execViaShevery(cmd: Array<String>): String? {
 
 /** 依次尝试 Shevery execFast → 反射 newProcess → UserService，返回原始输出。 */
 private fun readStatRaw(): String? {
+    // 0. 会话流（三家原生 open() 都能跑通；一次性 API 在 Shevery/Shizuku 上都不可靠）
+    SessionExec.run("cat /proc/stat", 3500)?.let { if (it.contains("cpu ")) return it }
+
     // 1. Shevery 官方 API（最优先：单次交易、无需绑定 UserService）
     execViaShevery(arrayOf("cat", "/proc/stat"))?.let { if (it.contains("cpu ")) return it }
 

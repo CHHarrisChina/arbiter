@@ -92,51 +92,27 @@ object ShizukuShell : PrivilegedShell {
     }.getOrDefault(false)
 
     override fun open(cmd: List<String>): PrivilegedShell.Handle? = runCatching {
-        // 管道桥：UserService 的推送回调写进 pipeOut，终端从 pipeIn 顺序读
-        val pipeOut = PipedOutputStream()
-        val pipeIn = PipedInputStream(pipeOut, 64 * 1024)
-
-        // 推送式没有「等进程退出」的概念，用闩锁等它自己的退出回调
-        val exited = CountDownLatch(1)
-        val exitCode = AtomicInteger(-1)
-
-        val started = com.Harris.DSH.Arbiter.ShizukuExecutor.startStream(
-            sink = { bytes -> runCatching { pipeOut.write(bytes) } },
-            onExit = { code ->
-                exitCode.set(code)
-                runCatching { pipeOut.close() }
-                exited.countDown()
-            },
+        // 走 Shizuku.newProcess（private 方法，必须 getDeclaredMethod + setAccessible）。
+        // 不用 UserService：实测 Shizuku Next 上 bindUserService 提交后回调永不触发，
+        // :user_service 进程从头到尾没被拉起过。
+        val c = Class.forName("rikka.shizuku.Shizuku")
+        val m = c.getDeclaredMethod(
+            "newProcess",
+            Array<String>::class.java,
+            Array<String>::class.java,
+            String::class.java,
         )
-        if (!started) return null
-
-        // 传了自定义命令就先发过去（UserService 默认起的是裸 sh）
-        val launch = cmd.joinToString(" ")
-        if (launch.isNotBlank() && launch != "sh") {
-            com.Harris.DSH.Arbiter.ShizukuExecutor.writeStream((launch + "\n").toByteArray())
-        }
+        m.isAccessible = true
+        val proc = m.invoke(null, cmd.toTypedArray(), null, null) as? Process
+            ?: return null
 
         PrivilegedShell.Handle(
-            input = pipeIn,
-            output = object : OutputStream() {
-                override fun write(b: Int) {
-                    com.Harris.DSH.Arbiter.ShizukuExecutor.writeStream(byteArrayOf(b.toByte()))
-                }
-
-                override fun write(b: ByteArray, off: Int, len: Int) {
-                    com.Harris.DSH.Arbiter.ShizukuExecutor
-                        .writeStream(b.copyOfRange(off, off + len))
-                }
-            },
-            awaitExit = {
-                // 最多等 3 秒：流断了但退出回调没来时不至于卡死读线程
-                runCatching { exited.await(3, TimeUnit.SECONDS) }
-                exitCode.get()
-            },
+            input = proc.inputStream,
+            output = proc.outputStream,
+            awaitExit = { runCatching { proc.waitFor() }.getOrDefault(-1) },
             close = {
-                runCatching { com.Harris.DSH.Arbiter.ShizukuExecutor.stopStream() }
-                runCatching { pipeOut.close() }
-                runCatching { pipeIn.close() }
+                runCatching { proc.destroy() }
+                runCatching { if (proc.isAlive) proc.destroyForcibly() }
             },
         )
     }.getOrNull()

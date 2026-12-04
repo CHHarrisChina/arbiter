@@ -85,11 +85,50 @@ object ShellRouter {
     @Volatile private var cachedAt = 0L
     @Volatile private var cached: List<PrivilegedShell> = emptyList()
 
+    @Volatile private var ctxRef: android.content.Context? = null
+
+    fun init(ctx: android.content.Context) {
+        if (ctxRef == null) ctxRef = ctx.applicationContext
+    }
+
+    /**
+     * 包是否还装着。
+     *
+     * Shevery 是 Shizuku 的存根，会把「别的应用的无线调试激活」视同成自己的进程 ——
+     * 结果是 **APK 卸载之后 binder 依然活着**，可执行性也还在。
+     * 若不加这道检查，界面会一直显示「Shevery 就绪」，而用户其实只想用 Shizuku。
+     *
+     * 注意必须逐个 getPackageInfo 查询：Android 11+ 的包可见性限制会让
+     * getInstalledPackages() 拿不到未在 <queries> 声明的包。
+     */
+    private fun installed(sh: PrivilegedShell): Boolean {
+        val ctx = ctxRef ?: return true
+        val pkgs = when {
+            sh.label.contains("Stellar", true) ->
+                listOf("roro.stellar.yuehong", "roro.stellar")
+            sh.label.contains("Shevery", true) -> listOf("com.hamondev.shevery")
+            sh.label.contains("Shizuku", true) -> listOf("moe.shizuku.privileged.api")
+            else -> return true
+        }
+        return pkgs.any { p ->
+            runCatching {
+                ctx.packageManager.getPackageInfo(p, 0)
+                true
+            }.getOrElse { e ->
+                e !is android.content.pm.PackageManager.NameNotFoundException
+            }
+        }
+    }
+
     /** 当前可用的 shell（按优先级）。 */
     fun available(): List<PrivilegedShell> {
         val now = System.currentTimeMillis()
         if (now - cachedAt < CACHE_MS) return cached
-        val fresh = candidates.filter { runCatching { it.isAvailable() }.getOrDefault(false) }
+        // 排除「包已卸载但 binder 仍存活」的存根（Shevery 有这特性，会谎报就绪）。
+        // Shizuku 的 newProcess 通道已打通，不再依赖存根兜底。
+        val fresh = candidates.filter {
+            runCatching { installed(it) && it.isAvailable() }.getOrDefault(false)
+        }
         cached = fresh
         cachedAt = now
         return fresh
