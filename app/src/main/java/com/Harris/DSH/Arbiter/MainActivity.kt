@@ -1360,6 +1360,11 @@ fun AppRoot(
                                     // SO 是否明确报了「未命中」（而不是 KO 加载失败）。
                                     // 两者补救动作不同：未命中要重启后重试，KO 失败要换路线。
                                     var soMiss = false
+                                    // HOOVER_OFF 看门狗。
+                                    // SO 在 changed>0 却挂起时（hold_cred_unknown → for(;;) pause()）
+                                    // 会先打 HOOVER_OFF，然后永远不再输出。App 层干等 onExit
+                                    // 会一直卡在「正在提权」，所以这里放个定时器兜住。
+                                    var hooverWatchdog: kotlinx.coroutines.Job? = null
                                     // root shell 自报的模块数（late-load 验证用）。
                                     // 不能用新通道去查：此刻 Shevery 正被 SO 的 root shell 占着，
                                     // execFast 新开一次交易拿不到干净输出，会误判成「未加载」。
@@ -1381,6 +1386,36 @@ fun AppRoot(
                                                 soMiss = true
                                             }
                                             exploitLog = exploitLog + line
+
+                                            // 有进展就撤销看门狗
+                                            if (line.contains("ATTEMPT_BEGIN") ||
+                                                line.contains("BOOTID_WRITE_PASS") ||
+                                                line.contains("ROOT_CHILD_HOLD_PASS") ||
+                                                line.contains("RESULT_")
+                                            ) {
+                                                hooverWatchdog?.cancel()
+                                                hooverWatchdog = null
+                                            }
+                                            // HOOVER_OFF 之后若再无输出，说明内核把进程挂起了
+                                            // （SO 走 hold_cred_unknown → for(;;) pause()）
+                                            if (line.contains("HOOVER_OFF")) {
+                                                hooverWatchdog?.cancel()
+                                                hooverWatchdog = scope.launch {
+                                                    kotlinx.coroutines.delay(8000)
+                                                    if (soFinished) return@launch
+                                                    soFinished = true
+                                                    exploiting = false
+                                                    exploitState = ExploitUiState.Done
+                                                    exploitLog = exploitLog +
+                                                        "❌ HOOVER_OFF 后 8 秒无任何输出 —— 内核侧已挂起"
+                                                    exploitLog = exploitLog +
+                                                        "   本轮判定失败；切勿直接重试，需重启设备"
+                                                    logWrite("❌ HOOVER_OFF 后无输出，判定失败（疑似 hold）")
+                                                    exploitFailReason = ExploitFailReason.Stage0Hold
+                                                    // 真正终止 SO（否则它会一直 for(;;) pause 占着）
+                                                    runCatching { ExploitRunner.stop() }
+                                                }
+                                            }
                                             // 解析 root shell 自报的模块数
                                             if (line.contains("---ARBV---")) {
                                                 awaitingArbv.set(true)
