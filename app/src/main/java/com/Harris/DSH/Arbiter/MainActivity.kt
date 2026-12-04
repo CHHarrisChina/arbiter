@@ -662,6 +662,11 @@ fun AppRoot(
     var disclaimerAccepted by remember { mutableStateOf(false) }
     // 路线选择弹窗
     var showRoutePicker by remember { mutableStateOf(false) }
+    // 偏移表生成状态：选完管理器后独立跑，不塞进提权流程
+    // （6MB 全量表解压 + 筛要约 1~2 秒，必须有进度反馈）
+    var tablePreparing by remember { mutableStateOf(false) }
+    var tablePrepMsg by remember { mutableStateOf("") }
+    var tableReady by remember { mutableStateOf(false) }
     // KO 加载路线：true = 动态（管理器 late-load），false = 静态（SO 自己 finit_module）
     var execDynamic by remember { mutableStateOf(true) }
     // 本次提权指定的管理器包名。设备上可能装了多个管理器，
@@ -1232,34 +1237,41 @@ fun AppRoot(
                                             }
                                         }
                                         p("")
-                                        // 用整机全量符号表筛出提权表（结构偏移沿用模板，
-                                        // 只重算符号类字段）。成品写到 offsets-runtime/。
+                                        // 表已在「选完管理器」那一步生成好了，这里只验证。
+                                        // 再生成一次会把 6MB 解压 + 筛选的耗时重复算进这里。
                                         val tblModel = com.Harris.DSH.Arbiter.chainrunner
                                             .OffsetTableFilter.modelTag()
                                         val tblRelease = com.Harris.DSH.Arbiter.chainrunner
                                             .OffsetTableFilter.releaseTag(effectiveProfile.kernel)
-                                        val explPrep = runCatching {
-                                            // 首次运行：把 assets 里的 6MB 全量表解压到 offsets-src/
-                                            // （BootIMG 解析器写进来的新表不会被覆盖）
-                                            val src = com.Harris.DSH.Arbiter.chainrunner
-                                                .OffsetTableFilter.ensureSources(
-                                                    ctx, tblModel, tblRelease
-                                                )
-                                            if (src == null) error("全量符号表解压失败")
-                                            com.Harris.DSH.Arbiter.chainrunner.OffsetTableFilter
-                                                .prepareExploitOnly(
-                                                    ctx, tblModel, tblRelease,
-                                                    java.io.File(tbl.path).readText(),
-                                                )
-                                        }.getOrElse { e ->
-                                            p("❌ 提权表生成失败：${e.message}")
+                                        val explFile = java.io.File(
+                                            com.Harris.DSH.Arbiter.chainrunner
+                                                .OffsetTableFilter.runtimeDir(ctx),
+                                            com.Harris.DSH.Arbiter.chainrunner
+                                                .OffsetTableFilter
+                                                .exploitTableName(tblModel, tblRelease),
+                                        )
+                                        if (!explFile.exists() || explFile.length() < 64L) {
+                                            p("❌ 提权表未就绪（${explFile.name}）")
+                                            p("   请回到「选择加载方式」重新选一次管理器，触发表生成")
                                             preflightDone = true
                                             return@launch
                                         }
-                                        p("✅ 提权表：${explPrep.first.name}" +
-                                            "（${explPrep.first.length()} 字节，缺 ${explPrep.second.size}）")
-                                        if (explPrep.second.isNotEmpty()) {
-                                            p("   ⚠ 缺失：${explPrep.second.joinToString()}")
+                                        p("✅ 提权表：${explFile.name}（${explFile.length()} 字节）")
+                                        // 静态路线还要验 KO 表
+                                        if (!execDynamic) {
+                                            val koTblCheck = java.io.File(
+                                                com.Harris.DSH.Arbiter.chainrunner
+                                                    .OffsetTableFilter.runtimeDir(ctx),
+                                                com.Harris.DSH.Arbiter.chainrunner
+                                                    .OffsetTableFilter.koTableName(
+                                                        tblModel, tblRelease, "kernelsu-prague.ko"
+                                                    ),
+                                            )
+                                            p(
+                                                if (koTblCheck.exists())
+                                                    "✅ KO 表：${koTblCheck.name}（${koTblCheck.length()} 字节）"
+                                                else "⚠ KO 表尚未生成（静态加载会失败，需重新选管理器）"
+                                            )
                                         }
                                         //
                                         // 实测对比：成功那轮 drain 走 SLAB_DRAIN_PASS（active 864）
@@ -2051,11 +2063,82 @@ fun AppRoot(
                 ) {
                     if (staticBlocked) return@ArbButton
                     showRoutePicker = false
-                    // 路线/管理器变了，之前的前置检查结果作废
                     preflightDone = false
                     preflightOk = false
-                    showChainPicker = true
+                    // 选完管理器就生成偏移表 —— 独立于提权流程，
+                    // 等到前置检查再生成会把 6MB 解压 + 筛选的耗时算进「开始提权」的等待里。
+                    tablePreparing = true
+                    tableReady = false
+                    tablePrepMsg = "解压整机全量符号表…"
+                    scope.launch {
+                        val model = com.Harris.DSH.Arbiter.chainrunner
+                            .OffsetTableFilter.modelTag()
+                        val release = com.Harris.DSH.Arbiter.chainrunner
+                            .OffsetTableFilter.releaseTag(effectiveProfile.kernel)
+                        val res = withContext(Dispatchers.IO) {
+                            runCatching {
+                                com.Harris.DSH.Arbiter.chainrunner.OffsetTableFilter
+                                    .ensureSources(ctx, model, release)
+                                    ?: error("全量符号表解压失败")
+                                // 模板：优先按本机内核精确匹配，找不到就用第一张
+                                val all = com.Harris.DSH.Arbiter.chainrunner.KernelTableStore
+                                    .listAll(ctx).values.flatten()
+                                val tpl = all.firstOrNull {
+                                    effectiveProfile.kernel.startsWith(it.release)
+                                } ?: all.firstOrNull() ?: error("没有任何模板表")
+                                com.Harris.DSH.Arbiter.chainrunner.OffsetTableFilter
+                                    .prepareExploitOnly(
+                                        ctx, model, release,
+                                        java.io.File(tpl.path).readText(),
+                                    )
+                            }
+                        }
+                        tablePreparing = false
+                        if (res.isSuccess) {
+                            tableReady = true
+                            tablePrepMsg = "提权表已就绪"
+                            showChainPicker = true
+                        } else {
+                            tablePrepMsg = "生成失败：${res.exceptionOrNull()?.message}"
+                        }
+                    }
                 }
+            }
+        }
+
+        /* 偏移表生成中：独立覆盖层，生成完才继续下一步。
+           6MB 全量表解压 + 筛选约 1~2 秒，不给反馈会被当成卡死。 */
+        if (tablePreparing) {
+            ThemeDialog(
+                visible = true,
+                onDismiss = { /* 生成中不允许关闭 */ },
+                backdrop = backdrop,
+                c = c,
+            ) {
+                Text(
+                    "正在准备偏移表",
+                    color = c.text, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "整机全量符号表按本机内核筛选，生成提权表与 KO 表。只需一次。",
+                    color = c.sub, fontSize = 11.sp, lineHeight = 16.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(34.dp),
+                        color = c.accent,
+                        strokeWidth = 3.dp,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Text(
+                    tablePrepMsg,
+                    color = c.sub, fontSize = 11.5.sp,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                )
             }
         }
 
