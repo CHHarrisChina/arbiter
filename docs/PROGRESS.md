@@ -166,15 +166,48 @@ native/arbkold.c         9 KB
 |---|---|---|---|---|
 | **SukiSU Nova** | `com.sukisu.nova` | ✅ 8 KMI | 259 | 259/259 |
 | **XEC / Ultra** | `com.xecpro.kernel` | ✅ 8 KMI | 276 | 276/276 |
-| KernelSU 官方 | `me.weishu.kernelsu` | ✅ 8 KMI | 待验 | 待验 |
-| KernelSU-Next | `com.rifsxd.ksunext` | ✅ 8 KMI | 待验 | 待验 |
-| 7kimisu | — | ❌ 无 | — | 需 DDK |
+| **KernelSU 官方** | `me.weishu.kernelsu` | ✅ 8 KMI | 225 | 225/225 |
+| **KernelSU Next** | `com.rifsxd.ksunext` | ✅ 8 KMI | 227 | 227/227 |
+| **MapleSU** | `dev.maplesu.manager` | ✅ 8 KMI | 133 | 133/133 |
+| 7kimisu | `com.sevenk.core` | ❌ 无 | — | 需 DDK |
 | MikSU | — | ❌ 无 | — | 需 DDK |
 | FinaSU | — | ❌ 无 | — | 需 DDK |
 | Pseudo-SterSU | — | ❌ 无 | — | 需 DDK |
-| MapleSU | — | ⚠️ 只有 manager-inputs 包 | — | 需研究（SK Root，非 KSU 分支） |
 
-已打包：`assets/ko/generic/<pkg>/<kmi>/kernelsu.ko`（Nova 8 + XEC 8）。
+**5 家 × 8 档 = 40 个 KO，已全部打进 APK（26.8 MB，APK 合计 88.9 MB）。**
+
+### MapleSU 的真实结构（SK Root，非 KSU 分支）
+
+```
+模块名   maplesu_ultra_bridge
+文件名   bridge.ko（不是 kernelsu.ko）
+license  GPL
+vermagic 6.12.76-4k SMP preempt mod_unload modversions  ← 与 Nova/XEC 一字不差
+UND 符号 133 个 → 全量表 133/133 命中
+
+材料包里 6 个 bridge.ko，按 vermagic 覆盖 8 档：
+  5.10.252  → android12-5.10 / android13-5.10
+  5.15.202  → android13-5.15 / android14-5.15
+  6.1.166   → android14-6.1
+  6.6.127   → android15-6.6
+  6.12.76   → android16-6.12
+  6.18.21   → android17-6.18   （带 maplesu-policy-ci 标记）
+```
+
+**结论：它就是换名字的 KSU 风格模块，libarbkold 不用改就能加载。**
+
+### 4 家暂缺 KO 的原因（2026-12-05 决定暂缓）
+
+它们的 KO 由 GitHub Actions 用 `ghcr.io/ylarod/ddk-min` 镜像编译：
+
+```
+镜像 tag = <kmi>-<ddk_release>，ddk_release 是工具链日期（当前 20260828）
+单个镜像 1.5~2.8 GB，8 个 KMI 合计约 15 GB，层之间几乎不复用
+```
+
+**实测带宽 50~60 KB/s**（代理与直连都是这个量级），15 GB 需 80+ 小时，**暂不做**。
+
+等带宽条件改善后：逐个 `docker pull` + 用各家 `kernel/` 源码编，产出 4 家 × 8 档 = 32 个 KO。
 
 ### XEC 只能静态（用户实测确认）
 
