@@ -1,0 +1,60 @@
+{
+  "format": 2,
+  "chainId": "cve-2026-98260",
+  "cve": "CVE-2026-98260",
+  "platform": "gki",
+  "trigger": "timer-uaf",
+  "deviceClass": "generic",
+  "koLoad": "static_patch",
+  "slideSource": "rb_erase_controlled_write",
+  "symResolution": "external_table",
+  "execEnv": "app_shell",
+  "calibration": {
+    "enabled": false,
+    "profileTemplate": null
+  },
+  "exploit": {
+    "binary": "libchain.so",
+    "deployPath": "files/chain",
+    "offsetsTable": "offsets.conf"
+  },
+  "ko": {
+    "mode": "manager_standard",
+    "note": "通用链只用管理器标准 KO（按 包名 x KMI 选），不使用任何魔改版本",
+    "inject": "finit_module_memfd",
+    "symTable": "external_table"
+  },
+  "env": {
+    "PRAGUE_NO_SHELL": "1"
+  },
+  "envDynamic": {
+    "PRAGUE_NO_SHELL": "1",
+    "ARB_SKIP_KO": "1"
+  },
+  "judge": {
+    "success": [
+      "BOOTID_WRITE_PASS",
+      "MISC_BRIDGE_RW_PASS",
+      "ROOT_CHILD_HOLD_PASS"
+    ],
+    "koSuccess": [
+      "KSU_LOAD_PASS"
+    ],
+    "koLoaded": "kernelsu",
+    "fail": [
+      "OFFSETS_FAIL",
+      "TARGET_PROFILE_GATE_FAIL",
+      "KSU_SYM_MISS",
+      "RACE_CPU_LIMIT_GATE_FAIL"
+    ]
+  },
+  "notes": {
+    "minUptimeSec": 420,
+    "requireRebootAfterRun": true,
+    "ramAfterPanic": true,
+    "stage1RetryIsNormal": "BRIDGE_RESET_FAIL 会重试 8 次，不要一看到就判失败",
+    "koRule": "通用链禁止使用魔改 KO；魔改 KO 仅供自研 SoC 特殊链",
+    "envNameContract": "PRAGUE_NO_SHELL 是 SO 内部读取的变量名，改名会让 SO 读不到"
+  },
+  "koSource": "manager_standard"
+}

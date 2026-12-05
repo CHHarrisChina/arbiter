@@ -62,11 +62,30 @@ object OffsetTableFilter {
     fun runtimeDir(ctx: android.content.Context): File =
         File(ctx.filesDir, "offsets-runtime").apply { mkdirs() }
 
-    /** 机型代号：prague / violin …，用于文件名。 */
+    /**
+     * 机型代号别名：系统里的设备代号 → 我们在表名里用的可读名。
+     *
+     * 系统代号是厂商内部名（`prague` 是小米给 K90 Max 的代号），
+     * 直接拿来做文件名，用户完全看不懂这是哪台机器。
+     *
+     * ⚠️ 只影响「表文件名」，不影响任何链的标识 ——
+     * 通用链本身与机型无关，这里只是记录「这张表是从哪台机器扒的」。
+     */
+    private val DEVICE_TAG_ALIAS: Map<String, String> = mapOf(
+        "prague" to "k90max",     // Redmi K90 Max（天玑 9500）
+    )
+
+    /**
+     * 机型代号，用于偏移表文件名。
+     *
+     * 取 fingerprint 的第二段（`Redmi/prague/prague:17/…` → `prague`），
+     * 再经 [DEVICE_TAG_ALIAS] 换成可读名（`k90max`）。
+     */
     fun modelTag(): String = runCatching {
         val fp = android.os.Build.FINGERPRINT ?: ""
         val parts = fp.split('/')
-        if (parts.size > 1) parts[1] else "unknown"
+        val raw = if (parts.size > 1) parts[1] else "unknown"
+        DEVICE_TAG_ALIAS[raw] ?: raw
     }.getOrDefault("unknown")
 
     /** 内核版本前三段：6.12.69 */

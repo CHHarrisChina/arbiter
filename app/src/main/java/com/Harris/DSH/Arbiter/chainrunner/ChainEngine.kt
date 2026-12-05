@@ -48,18 +48,30 @@ object ChainEngine {
     data class Config(
         val soAssetName: String = "libchain.so",
         val soSha256: String? = null,
-        val koAssetName: String = "kernelsu-prague.ko",
+        /**
+         * **仅特殊链驱动**（玄戒 O1 / 海思麒麟这类自研 SoC）才使用。
+         *
+         * 通用链**绝不使用魔改 KO** —— 标准安卓设备一律走
+         * [managerPkg] + [kmi] 定位管理器的标准 KO。
+         *
+         * 留空表示「该特殊链还没准备专属 KO」，选到它会明确报错而不是拿错文件。
+         * 名字必须自证身份：带芯片、链编号与内核版本，不能只叫 kernelsu.ko。
+         */
+        val koAssetName: String = "",
         val offsetsAssetName: String = "k90max-os4-406.conf",
         /** 默认走 nativeLibraryDir，避开 TMP。 */
         val location: SoLocation = SoLocation.NativeLib,
         val dynamic: Boolean = true,
         /**
-         * 专用链 id（平台-CVE），决定 KO 落到哪个独立目录。
+         * 链 id。**通用链用完整 CVE 命名**（`cve-2026-98260`），
+         * 因为漏洞编号会跨年份重复——2025/2026/2027 都可能出现 98260。
          *
-         * 不用通用 KO 区：随包携带的 KO 都是针对某条链魔改的，
-         * 与「管理器自己编的通用 KO」混放会导致加载后崩内核。
+         * 非标准设备的特殊链用 `<芯片>-<编号>`，如 `xring-98260` / `kirin-99491`。
+         *
+         * ⚠️ 通用链**不应**出现在 `files/ko/dedicated/` 下：标准 KO 是
+         * 「管理器 × KMI」两个维度的产物，与链无关，所有通用链共用同一批。
          */
-        val chainId: String = "prague-98260",
+        val chainId: String = "cve-2026-98260",
         /**
          * 直接给出偏移表全文。
          *
@@ -71,11 +83,12 @@ object ChainEngine {
         /**
          * 目标管理器包名 + 本机 KMI。
          *
-         * 两者都给且走静态路线时，KO 从 `files/ko/generic/<pkg>/<kmi>/kernelsu.ko` 取，
-         * 也就是管理系统按 KMI 编的官方版本 —— 这类 KO 覆盖同一 KMI 下的所有小版本
+         * 两者都给且走静态路线时，KO 从
+         * `files/ko/generic/<包名>/<管理器名>-<版本>-<KMI>.ko` 取，
+         * 也就是管理器按 KMI 编的标准版本 —— 这类 KO 覆盖同一 KMI 下的所有小版本
          * （6.12.69 / 6.12.76 通用），vermagic 由加载器跳过检查。
          *
-         * 为空时回落到专用链魔改 KO（随包携带、只对某条链成立）。
+         * 为空时回落到专用链魔改 KO（只对自研 SoC 特殊链成立）。
          */
         val managerPkg: String? = null,
         val kmi: String? = null,
@@ -191,26 +204,67 @@ object ChainEngine {
      * 路径通过 `KSU_MODULE` 环境变量传给 SO（源码 L5442-5447 已支持）。
      */
     fun prepareKo(ctx: Context, cfg: Config): File {
-        // 静态 + 通用管理器：按本机 KMI 取官方 KO。
-        // 同一 KMI 下的小版本（6.12.69 / 6.12.76）通用，vermagic 由加载器跳过检查。
-        if (!cfg.dynamic && cfg.managerPkg != null && cfg.kmi != null) {
+        val chain = ChainCatalog.find(cfg.chainId)
+        val isGeneric = chain == null || chain.scope == ChainCatalog.Scope.Generic
+
+        // ── 通用链：**只允许标准 KO**，绝不允许任何魔改版本 ──
+        //
+        // 标准 KO 是「管理器 × KMI」两个维度的产物，与链无关：
+        // 同一份 SukiSU-Nova KO 在 98260、64560、43499、将来的 99491 上都能用。
+        //
+        // 魔改 KO 只对自研 SoC 的特殊链成立，拿它跑通用链就是跨链混用 ——
+        // 后果不是「可能不支持」，而是加载后崩内核。
+        if (isGeneric) {
+            requireNotNull(cfg.managerPkg) {
+                "通用链（${cfg.chainId}）必须指定管理器：标准 KO 按管理器区分，不能回落魔改版"
+            }
+            requireNotNull(cfg.kmi) {
+                "通用链（${cfg.chainId}）必须识别出本机 KMI，否则无法选对 KO"
+            }
             KoStore.seedGenericFromAssets(ctx, cfg.managerPkg)
             val g = KoStore.genericKo(ctx, cfg.managerPkg, cfg.kmi)
-            if (g.exists() && g.length() > 0L) {
-                runCatching { g.setReadable(true, false) }
-                return g
+            require(g != null && g.exists() && g.length() > 0L) {
+                "管理器 ${cfg.managerPkg} 的 ${cfg.kmi} 档标准 KO 缺失" +
+                    "（应为 ${g?.name ?: "未登记的管理器"}）；通用链不允许改用魔改 KO"
             }
+            runCatching { g.setReadable(true, false) }
+            return g
         }
-        // 回落到专用链魔改 KO：files/ko/dedicated/<chainId>/
+
+        // ── 特殊链驱动（玄戒 O1 / 海思麒麟）：才用该链专属魔改 KO ──
+        require(cfg.koAssetName.isNotBlank()) {
+            "特殊链（${cfg.chainId}）还没有准备专属魔改 KO：" +
+                "通用链的标准 KO 不能替代（符号布局不同，加载后崩内核）"
+        }
         val ko = KoStore.dedicatedKo(ctx, cfg.chainId, cfg.koAssetName)
         if (!ko.exists() || ko.length() == 0L) {
-            ctx.assets.open(cfg.koAssetName).use { input ->
+            // ⚠️ 从 assets 的链目录读，不是 assets 根目录。
+            //     以前这里写的是 ctx.assets.open(cfg.koAssetName)，
+            //     但 KO 实际在 chains/<编号>/<平台>/ 下 —— 这条回退路径一直是坏的，
+            //     只是平时都走 generic 分支，所以没暴露。
+            val assetPath = dedicatedKoAssetPath(cfg)
+                ?: throw IllegalStateException(
+                    "链 ${cfg.chainId} 不在目录里，无法定位随包 KO ${cfg.koAssetName}"
+                )
+            ctx.assets.open(assetPath).use { input ->
                 ko.outputStream().use { out -> input.copyTo(out) }
             }
         }
         // root 要能读
         runCatching { ko.setReadable(true, false) }
         return ko
+    }
+
+    /**
+     * 专用链 KO 在 assets 里的完整路径。
+     *
+     * 布局：`assets/chains/<编号>/<平台>/<KO 文件名>`
+     * 编号由 [com.Harris.DSH.Arbiter.CVE_CHAIN_DIR] 映射（`CVE-2026-98260` → `98260`）。
+     */
+    private fun dedicatedKoAssetPath(cfg: Config): String? {
+        val chain = ChainCatalog.find(cfg.chainId) ?: return null
+        val assetDir = com.Harris.DSH.Arbiter.CVE_CHAIN_DIR[chain.cve] ?: return null
+        return "chains/$assetDir/${chain.platform}/${cfg.koAssetName}"
     }
 
     /** 读取偏移表文本（走 env 传给 SO，不落盘）。 */

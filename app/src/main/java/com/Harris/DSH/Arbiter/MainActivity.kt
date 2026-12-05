@@ -1121,7 +1121,9 @@ fun AppRoot(
                                             DEDICATED_METAS.firstOrNull { "dedicated:${it.apk}" == meta.id }?.cve
                                                 ?: meta.id
                                         else meta.id
-                                        val plat = if (isDed) "violin" else "prague"
+                                        // 标准安卓设备一律 gki；只有自研 SoC 特殊链用芯片名
+                                        val plat = com.Harris.DSH.Arbiter.chainrunner
+                                            .ChainCatalog.platformFor(isDed)
 
                                         val tbl = runCatching {
                                             com.Harris.DSH.Arbiter.chainrunner.KernelTableStore
@@ -1163,8 +1165,10 @@ fun AppRoot(
 
                                         val pfCfg = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.Config(
                                             dynamic = execDynamic,
-                                            // 专用链的 KO 落到独立目录，不跟通用 KO 混
-                                            chainId = "$plat-" + cveId.substringAfterLast('-'),
+                                            // 链 id 由目录反查，不在这里手拼字符串
+                                            chainId = com.Harris.DSH.Arbiter.chainrunner.ChainCatalog
+                                                .idFor(cveId, plat)
+                                                ?: "$plat-" + cveId.substringAfterLast('-'),
                                             // 把挑中的那张表的内容带进来，否则永远加载默认基线表
                                             offsetsText = runCatching {
                                                 java.io.File(tbl.path).readText()
@@ -1270,21 +1274,39 @@ fun AppRoot(
                                             return@launch
                                         }
                                         p("✅ 提权表：${explFile.name}（${explFile.length()} 字节）")
-                                        // 静态路线还要验 KO 表
+                                        // 静态路线还要验 KO 表。
+                                        // KO 表按所选管理器的真实文件名生成 —— 通用链只用
+                                        // 标准 KO，与链无关，所以这里用管理器的 KO 文件名。
                                         if (!execDynamic) {
-                                            val koTblCheck = java.io.File(
-                                                com.Harris.DSH.Arbiter.chainrunner
-                                                    .OffsetTableFilter.runtimeDir(ctx),
-                                                com.Harris.DSH.Arbiter.chainrunner
-                                                    .OffsetTableFilter.koTableName(
-                                                        tblModel, tblRelease, "kernelsu-prague.ko"
-                                                    ),
-                                            )
-                                            p(
-                                                if (koTblCheck.exists())
-                                                    "✅ KO 表：${koTblCheck.name}（${koTblCheck.length()} 字节）"
-                                                else "⚠ KO 表尚未生成（静态加载会失败，需重新选管理器）"
-                                            )
+                                            val koFileNameForTbl = runCatching {
+                                                val s = com.Harris.DSH.Arbiter.manager
+                                                    .StaticManagerCatalog.find(execManager ?: "")
+                                                val kmiNow = com.Harris.DSH.Arbiter.manager
+                                                    .KsudDetector
+                                                    .kmiFromRelease(effectiveProfile.kernel)
+                                                if (s != null && !kmiNow.isNullOrBlank())
+                                                    com.Harris.DSH.Arbiter.manager
+                                                        .StaticManagerCatalog
+                                                        .koFileName(s, kmiNow)
+                                                else null
+                                            }.getOrNull()
+                                            if (koFileNameForTbl == null) {
+                                                p("⚠ 未确定 KO 文件名（需先选管理器），KO 表校验跳过")
+                                            } else {
+                                                val koTblCheck = java.io.File(
+                                                    com.Harris.DSH.Arbiter.chainrunner
+                                                        .OffsetTableFilter.runtimeDir(ctx),
+                                                    com.Harris.DSH.Arbiter.chainrunner
+                                                        .OffsetTableFilter.koTableName(
+                                                            tblModel, tblRelease, koFileNameForTbl
+                                                        ),
+                                                )
+                                                p(
+                                                    if (koTblCheck.exists())
+                                                        "✅ KO 表：${koTblCheck.name}（${koTblCheck.length()} 字节）"
+                                                    else "⚠ KO 表尚未生成（静态加载会失败，需重新选管理器）"
+                                                )
+                                            }
                                         }
                                         //
                                         // 实测对比：成功那轮 drain 走 SLAB_DRAIN_PASS（active 864）
@@ -1380,7 +1402,10 @@ fun AppRoot(
                                     val cve = if (isDedicated)
                                         DEDICATED_METAS.firstOrNull { "dedicated:${it.apk}" == meta.id }?.cve ?: meta.id
                                     else meta.id
-                                    val platform = if (isDedicated) "violin" else "prague"
+                                    // 平台标识：标准安卓设备一律 gki（不分天玑/骁龙），
+                                    // 只有自研 SoC 的特殊链才用芯片名。
+                                    val platform = com.Harris.DSH.Arbiter.chainrunner
+                                        .ChainCatalog.platformFor(isDedicated)
                                     log("→ 目标链：$cve · $platform")
                                     log("→ 本机内核：${effectiveProfile.kernel}")
 
@@ -1416,8 +1441,10 @@ fun AppRoot(
                                     //   dynamic=false → SO 用偏移表填符号后自己 finit_module
                                     val cfg = com.Harris.DSH.Arbiter.chainrunner.ChainEngine.Config(
                                         dynamic = execDynamic,
-                                        // 专用链的 KO 落到独立目录，不跟通用 KO 混
-                                        chainId = "$platform-" + cve.substringAfterLast('-'),
+                                        // 链 id 由目录反查，不在这里手拼字符串
+                                        chainId = com.Harris.DSH.Arbiter.chainrunner.ChainCatalog
+                                            .idFor(cve, platform)
+                                            ?: "$platform-" + cve.substringAfterLast('-'),
                                         // 静态路线按 KMI 取管理器的官方 KO
                                         managerPkg = execManager,
                                         kmi = runCatching {
@@ -1459,9 +1486,11 @@ fun AppRoot(
                                         }
                                     log("✅ SO：$soPath")
                                     // 动态路线不准备本机 KO：ksud 会加载它自己的那份，
-                                    // 这里只给一个不会被读到的占位路径（SO 带 ARB_SKIP_KO=1）
+                                    // 这里只给一个不会被读到的占位路径（SO 带 ARB_SKIP_KO=1）。
+                                    // 占位放在独立的占位目录，不要塞进 dedicated/ ——
+                                    // 那是自研 SoC 特殊链的空间，通用链不该出现在里面。
                                     val koFile = if (execDynamic) {
-                                        java.io.File(ctx.filesDir, "ko/dedicated/${cfg.chainId}/unused.ko")
+                                        java.io.File(ctx.filesDir, "ko/_unused/no-ko-dynamic")
                                     } else {
                                         com.Harris.DSH.Arbiter.chainrunner.ChainEngine.prepareKo(ctx, cfg)
                                     }
@@ -2020,7 +2049,14 @@ fun AppRoot(
                         // 光看它在不在静态管理器名单里是不够的 —— 名单里有名字 ≠ 有 KO，
                         // SukiSU Nova / Next 这类目前就是「收录但缺 KO」。
                         val sup = com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.find(m.packageName)
-                        val staticKo = localKmi?.let { sup?.koByKmi?.get(it) }
+                        // 本机 KMI 那一档的 KO 是否真的躺在沙盒里（不是「名义上支持」）
+                        val kmiForSup = localKmi
+                        val staticKo = if (sup != null && kmiForSup != null)
+                            com.Harris.DSH.Arbiter.chainrunner.KoStore
+                                .genericKo(ctx, sup.pkg, kmiForSup)
+                                ?.takeIf { it.exists() && it.length() > 0 }
+                                ?.name
+                        else null
                         // KO 与管理器版本**强绑定**：新版管理器会校验内核模块版本，
                         // 拿旧版 KO 去加载会被直接拒绝并提示「需要更新内核」。
                         // 所以只认 requiredVersion 精确相同的版本，不宽松放行。
@@ -2038,7 +2074,10 @@ fun AppRoot(
                             staticKnown = sup != null,
                             requiredVersion = needVer,
                             versionOk = versionOk,
-                            coveredKmis = sup?.koByKmi?.keys.orEmpty(),
+                            coveredKmis = sup?.let {
+                                com.Harris.DSH.Arbiter.chainrunner.KoStore
+                                    .availableKmis(ctx, it.pkg).toSet()
+                            }.orEmpty(),
                             allKmis = allKmis,
                             localKmi = localKmi,
                         ) { execManager = m.packageName }
@@ -2051,7 +2090,13 @@ fun AppRoot(
                 val selSup = execManager?.let {
                     com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.find(it)
                 }
-                val selStaticKo = localKmi?.let { selSup?.koByKmi?.get(it) }
+                val kmiForSel = localKmi
+                val selStaticKo = if (selSup != null && kmiForSel != null)
+                    com.Harris.DSH.Arbiter.chainrunner.KoStore
+                        .genericKo(ctx, selSup.pkg, kmiForSel)
+                        ?.takeIf { it.exists() && it.length() > 0 }
+                        ?.name
+                else null
                 val selMgr = managers.firstOrNull { it.packageName == execManager }
                 val selNeedVer = selSup?.requiredVersion
                 val selVersionOk = com.Harris.DSH.Arbiter.manager.StaticManagerCatalog
@@ -3781,8 +3826,13 @@ fun StaticSupportList(c: ArbColors, installed: Set<String>) {
                 com.Harris.DSH.Arbiter.manager.StaticManagerCatalog.State.KoMissing -> WARN
                 else -> c.sub
             }
-            // 本机这个 KMI 有没有 KO
-            val localKo = kmi?.let { sup.koByKmi[it] }
+            // 本机这个 KMI 有没有 KO（查沙盒里真实存在的文件）
+            val localKo = if (kmi != null)
+                com.Harris.DSH.Arbiter.chainrunner.KoStore
+                    .genericKo(ctx, sup.pkg, kmi)
+                    ?.takeIf { it.exists() && it.length() > 0 }
+                    ?.name
+            else null
 
             Column(
                 Modifier.fillMaxWidth()
@@ -3823,11 +3873,13 @@ fun StaticSupportList(c: ArbColors, installed: Set<String>) {
                     }
 
                     Spacer(Modifier.height(6.dp))
+                    val haveKmis = com.Harris.DSH.Arbiter.chainrunner.KoStore
+                        .availableKmis(ctx, sup.pkg)
                     Text(
                         when {
                             localKo != null -> "本机 KO：$localKo"
-                            sup.koByKmi.isEmpty() -> "本机 KO：这个管理器还没有任何 KO"
-                            else -> "本机 KO：没有 $kmi 对应的版本（已有 ${sup.koByKmi.size} 个 KMI）"
+                            haveKmis.isEmpty() -> "本机 KO：这个管理器还没有任何 KO"
+                            else -> "本机 KO：没有 $kmi 对应的版本（已有 ${haveKmis.size} 个 KMI）"
                         },
                         color = if (localKo != null) okGreen else WARN,
                         fontSize = 10.5.sp, lineHeight = 15.sp,

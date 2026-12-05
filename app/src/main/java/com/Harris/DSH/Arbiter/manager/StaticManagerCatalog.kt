@@ -18,6 +18,21 @@ package com.Harris.DSH.Arbiter.manager
  * | [Ready] | KO 已随 App 打包，且版本已核对 → 可直接走静态 |
  * | [KoMissing] | 管理器本身支持，但我们还没准备对应 KO → 不可用 |
  * | [Unknown] | 内部版或未验证，无公开仓库也无 KO |
+ *
+ * ## ⭐ KO 文件命名规范（2026-12-05 定稿）
+ *
+ * ```
+ * assets/ko/generic/<包名>/<slug>-<管理器版本>-<KMI>.ko
+ * ```
+ *
+ * 例：`SukiSU-Nova-3.0.0-android16-6.12.ko`
+ *
+ * **为什么文件名必须带管理器名**：五家管理器的主 KO 都叫 `kernelsu` 模块，
+ * 如果文件也统一叫 `kernelsu.ko`，一旦脱离目录就完全分不清是谁的。
+ * 更糟的是 MapleSU 的模块名其实是 `maplesu_ultra_bridge`，
+ * 叫 `kernelsu.ko` 属于名不副实。
+ *
+ * **为什么目录用包名**：包名唯一、稳定，不会因管理器改名而失效。
  */
 object StaticManagerCatalog {
 
@@ -35,26 +50,28 @@ object StaticManagerCatalog {
     /**
      * 一个静态支持项。
      *
+     * @param pkg 管理器包名（唯一标识，同时是资产目录名）
+     * @param slug 管理器短名，用于文件名。必须文件系统安全（不含 `/ \ : * ? " < > |`）
      * @param requiredVersion 只支持这个版本；null = 不限版本（但通常意味着未验证）
-     * @param koAsset 随 App 打包的 KO 资源名；null = 还没准备
      * @param githubUrl 官方仓库发布页
      * @param mirrorUrl 网盘镜像（仓库不可用时用）
+     * @param koModuleName 该管理器 KO 的真实模块名，用于加载后核对，防止串包
      */
     data class Support(
         val pkg: String,
         val label: String,
+        val slug: String,
         val requiredVersion: String?,
-        /** KMI → 随 App 打包的 KO 资源名。每个管理器最多 8 个 KMI 各一份。 */
-        val koByKmi: Map<String, String> = emptyMap(),
         val githubUrl: String?,
         val mirrorUrl: String?,
+        /** KO 的 `.modinfo` 里 `name=` 的值；不是 kernelsu 的必须显式写出来。 */
+        val koModuleName: String = "kernelsu",
         val note: String = "",
     ) {
-        /** 状态由「有没有 KO」直接推导，避免和现实脱节。 */
+        /** 状态由「是否有公开来源」推导；真正可用与否看资产是否在。 */
         val state: State
             get() = when {
-                koByKmi.isNotEmpty() -> State.Ready
-                githubUrl != null -> State.KoMissing
+                githubUrl != null -> State.Ready
                 else -> State.Unknown
             }
     }
@@ -76,10 +93,6 @@ object StaticManagerCatalog {
         "android17-6.18",
     )
 
-    /** 生成某个管理器的 8 档 KO 路径映射（assets 内相对路径）。 */
-    private fun koMapFor(pkg: String): Map<String, String> =
-        KO_KMIS.associateWith { "ko/generic/$pkg/$it/kernelsu.ko" }
-
     /**
      * 支持清单。
      *
@@ -87,43 +100,32 @@ object StaticManagerCatalog {
      * 装在更新的管理器上会被它的 userspace 判成「内核需要更新」——
      * 这不是我们填符号填得对不对的问题，是管理器和 KO 之间的版本契约。
      * 所以 [Support.requiredVersion] 必须精确，不符直接拒绝，不给"试试看"的机会。
-     *
-     * 用户会在验证仓库可用性后补充网盘镜像链接。
      */
     val SUPPORTS: List<Support> = listOf(
         Support(
             pkg = "me.weishu.kernelsu",
             label = "KernelSU",
+            slug = "KernelSU",
             requiredVersion = "3.3.1",
-            koByKmi = koMapFor("me.weishu.kernelsu"),
             githubUrl = "https://github.com/tiann/KernelSU/releases",
             mirrorUrl = null,
-            note = "官方版 · 8 档 KMI 官方 KO 已随包，已验证符号全命中",
+            note = "官方版 · 8 档 KMI 官方 KO 已随包",
         ),
         Support(
             pkg = "com.rifsxd.ksunext",
             label = "KernelSU Next",
+            slug = "KernelSU-Next",
             requiredVersion = "3.4.2",
-            koByKmi = koMapFor("com.rifsxd.ksunext"),
             githubUrl = "https://github.com/KernelSU-Next/KernelSU-Next/releases",
             mirrorUrl = null,
-            note = "8 档 KMI 官方 KO 已随包，已验证符号全命中",
-        ),
-        Support(
-            pkg = "com.sukisu.ultra",
-            label = "SukiSU Ultra",
-            requiredVersion = "4.3.0",
-            koByKmi = emptyMap(),
-            githubUrl = "https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases",
-            mirrorUrl = null,
-            note = "支持但 KO 未准备",
+            note = "8 档 KMI 官方 KO 已随包",
         ),
         Support(
             pkg = "com.sukisu.nova",
             label = "SukiSU Nova",
+            slug = "SukiSU-Nova",
             // KO 取自 v3.0.0 的 Release，管理器和它必须同版本
             requiredVersion = "3.0.0",
-            koByKmi = koMapFor("com.sukisu.nova"),
             githubUrl = "https://github.com/SukiSU-Nova/SukiSU-Nova/releases",
             mirrorUrl = null,
             note = "8 档 KMI 官方 KO 已随包；静态 + late-load 均可",
@@ -131,21 +133,21 @@ object StaticManagerCatalog {
         Support(
             pkg = "dev.maplesu.manager",
             label = "MapleSU",
+            slug = "MapleSU",
             requiredVersion = "5.2.1",
-            koByKmi = koMapFor("dev.maplesu.manager"),
             githubUrl = "https://github.com/FengQiuFQ/MapleSU/releases",
             mirrorUrl = null,
-            // SK Root 方案，不是 KSU 分支：内核侧用 maplesu_ultra_bridge（bridge.ko）
-            // 代替 kernelsu.ko。符号结构与 KSU 系一致（同样 modversions），
-            // 实测 6.12 那份 UND 133 个全部能在整机表里命中。
-            note = "SK Root 方案 · 8 档 bridge.ko 已随包（每档按 vermagic 映射）",
+            // SK Root 方案，不是 KSU 分支：内核侧模块名是 maplesu_ultra_bridge，
+            // 不是 kernelsu。文件名若不体现，串包时根本发现不了。
+            koModuleName = "maplesu_ultra_bridge",
+            note = "SK Root 方案 · 8 档 bridge 模块已随包（模块名 maplesu_ultra_bridge）",
         ),
         Support(
             pkg = "com.xecpro.kernel",
             label = "XEC / Ultra",
+            slug = "XEC-Ultra",
             // KO 取自 v31457-ddce6f8a 的 Release，版本不符会被它的 userspace 拒绝
             requiredVersion = "31457",
-            koByKmi = koMapFor("com.xecpro.kernel"),
             githubUrl = "https://github.com/byBOOK10086/XECKernelPro/releases",
             mirrorUrl = null,
             // late-load 对它无效：ksud 期望 KO 已在指定目录，投放不进去。
@@ -155,21 +157,48 @@ object StaticManagerCatalog {
         Support(
             pkg = "com.sevenk.core",
             label = "7kimisu",
-            requiredVersion = "2.30",
-            koByKmi = emptyMap(),
-            githubUrl = null,
+            slug = "7Kimisu",
+            // 其 LKM artifact 只发布到 2026-09-24 那一批，对应 v2.27。
+            // 之后没有新的 KO 构建，所以只能锁 2.27。
+            requiredVersion = "2.27",
+            githubUrl = "https://github.com/hartgerinktarcila-design/7kimisu/releases",
             mirrorUrl = null,
-            note = "未验证",
+            note = "8 档 KMI 已随包 · 锁定 v2.27（其后无新 LKM 构建）",
+        ),
+        Support(
+            pkg = "me.yuki.fina",
+            label = "FinaSU",
+            slug = "FinaSU",
+            requiredVersion = "1.8.2",
+            githubUrl = "https://github.com/LyraVoid/FinaSU/releases",
+            mirrorUrl = null,
+            note = "8 档 KMI 已随包（取自 v1.8.2 kernel-bundle）",
+        ),
+        Support(
+            pkg = "io.github.fixz.stersu",
+            label = "Pseudo-SterSU",
+            slug = "Pseudo-SterSU",
+            // Release 停在 3.3.4；KO 取自 3.3.4 发布前 2 小时构建的那批 artifact
+            requiredVersion = "3.3.4",
+            githubUrl = "https://github.com/fixz232/Pseudo-SterSU/releases",
+            mirrorUrl = null,
+            note = "8 档 KMI 已随包 · 锁定 3.3.4（main 分支构建无版本号，已弃用）",
         ),
     )
 
     /**
-     * 取某管理器在指定 KMI 下的 KO。
+     * 生成某管理器在指定 KMI 下的 KO 文件名（不含目录）。
      *
-     * 这是静态路线最核心的一步：**必须精确命中同 KMI**，
-     * 因为 KO 的 vermagic 与结构布局绑定 KMI，跨 KMI 加载会直接崩内核。
+     * 格式：`<slug>-<版本>-<KMI>.ko`
      */
-    fun koFor(support: Support, kmi: String): String? = support.koByKmi[kmi]
+    fun koFileName(s: Support, kmi: String): String {
+        val ver = s.requiredVersion?.trim().orEmpty()
+        return if (ver.isEmpty()) "${s.slug}-${kmi}.ko" else "${s.slug}-${ver}-${kmi}.ko"
+    }
+
+    /** 生成某管理器在指定 KMI 下的 KO 资产相对路径。 */
+    fun koAssetPath(s: Support, kmi: String): String =
+        "ko/generic/${s.pkg}/${koFileName(s, kmi)}"
 
     /**
      * 从 versionName 里抽出可比对的版本核。
@@ -212,7 +241,7 @@ object StaticManagerCatalog {
     /** 按包名找支持项。 */
     fun find(pkg: String): Support? = SUPPORTS.firstOrNull { it.pkg == pkg }
 
-    /** 当前真正可用的（有 KO 的）。 */
+    /** 当前有公开来源的（理论上可备齐 KO 的）。 */
     fun ready(): List<Support> = SUPPORTS.filter { it.state == State.Ready }
 
     /** 静态路线可用性判定结果。 */
@@ -230,22 +259,15 @@ object StaticManagerCatalog {
      * 三个维度都必须对上，缺一不可：
      *
      * 1. **管理器在清单里** —— 没验证过的管理器不给"试试看"的机会
-     * 2. **KMI 有对应 KO** —— KO 的 vermagic 与结构布局绑定 KMI，跨 KMI 必崩内核
+     * 2. **KMI 在支持档位里** —— KO 的 vermagic 与结构布局绑定 KMI，跨 KMI 必崩内核
      * 3. **版本精确匹配** —— KO 是某个管理器版本编出来的，装到更新的管理器上，
      *    它的 userspace 会判成「内核需要更新」。这不是我们填符号的问题，
      *    是管理器和 KO 之间的版本契约，所以必须在这里拦。
-     *
-     * 版本比较用双向前缀匹配：各家 versionName 格式不统一
-     * （有的写 `3.3.1`、有的写 `v31457-ddce6f8a`），完全相等会误杀。
      */
     fun evaluate(pkg: String, installedVersion: String?, kmi: String?): Availability {
         val s = find(pkg) ?: return Availability(false, "该管理器不在静态支持清单里")
         if (kmi.isNullOrBlank()) return Availability(false, "未识别本机 KMI")
-        val ko = s.koByKmi[kmi]
-            ?: return Availability(
-                false,
-                "该管理器没有 ${kmi} 这一档的 KO（只备了 ${s.koByKmi.size} 档）"
-            )
+        if (kmi !in KO_KMIS) return Availability(false, "不支持 $kmi 这一档 KMI")
         val need = s.requiredVersion
         if (need != null && !versionMatches(installedVersion, need))
             return Availability(
@@ -253,6 +275,6 @@ object StaticManagerCatalog {
                 "版本不符：KO 对应 v$need，已装 v$installedVersion。" +
                     "静态路线不能跨管理器版本（会被判成需要更新内核）"
             )
-        return Availability(true, koAsset = ko)
+        return Availability(true, koAsset = koAssetPath(s, kmi))
     }
 }

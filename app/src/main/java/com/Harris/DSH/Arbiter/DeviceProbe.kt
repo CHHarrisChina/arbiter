@@ -377,9 +377,16 @@ object DeviceProbe {
         // 表现在由 KernelTableStore 管理（files/chains/<CVE>/<platform>/），
         // 不再用旧的 ProfileManager（assets/chains/<chain>/profiles/）——
         // 那是迁移前的路径，导致表明明存在却一直显示「未适配」。
+        //
+        // 平台标识：标准安卓设备一律 gki（不分天玑/骁龙），
+        // 这里查的是通用链，所以固定用 PLATFORM_GENERIC。
         val exact = runCatching {
             com.Harris.DSH.Arbiter.chainrunner.KernelTableStore
-                .findExact(ctx, meta.id, "prague", kernelStr)
+                .findExact(
+                    ctx, meta.id,
+                    com.Harris.DSH.Arbiter.chainrunner.ChainCatalog.PLATFORM_GENERIC,
+                    kernelStr,
+                )
         }.getOrNull()
         if (exact != null) return ChainState.Ready
         return ChainState.NotPorted
