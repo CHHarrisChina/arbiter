@@ -171,6 +171,44 @@ object StaticManagerCatalog {
      */
     fun koFor(support: Support, kmi: String): String? = support.koByKmi[kmi]
 
+    /**
+     * 从 versionName 里抽出可比对的版本核。
+     *
+     * 各家格式完全不统一，直接前缀比较必然误杀：
+     *
+     * ```
+     * SukiSU Nova     V3.0.0-R1        要抽成 3.0.0
+     * KernelSU        v3.3.1           要抽成 3.3.1
+     * XEC / Ultra     v31457-ddce6f8a  要抽成 31457
+     * MapleSU         5.2.1-manager-…  要抽成 5.2.1
+     * ```
+     *
+     * 规则：去掉首部的 v/V，再取第一段「数字与点」。
+     */
+    private fun versionCore(v: String): String {
+        val t = v.trim().trimStart('v', 'V')
+        return Regex("""\d+(?:\.\d+)*""").find(t)?.value ?: t
+    }
+
+    /**
+     * 版本是否匹配。
+     *
+     * 用「版本核相等」或「互为主版本前缀」判定：
+     *   3.0.0  vs V3.0.0-R1   → 3.0.0 == 3.0.0        ✅
+     *   3.3.1  vs v3.3.1      → 3.3.1 == 3.3.1        ✅
+     *   31457  vs v31457-dd…  → 31457 == 31457        ✅
+     *   3.0.0  vs V3.1.0      → 不等且无前缀关系      ❌
+     */
+    fun versionMatches(installed: String?, required: String?): Boolean {
+        if (required.isNullOrBlank()) return true          // 目录未锁版本
+        if (installed.isNullOrBlank()) return false        // 读不到版本不能放行
+        val a = versionCore(installed)
+        val b = versionCore(required)
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        return a.startsWith("$b.") || b.startsWith("$a.")
+    }
+
     /** 按包名找支持项。 */
     fun find(pkg: String): Support? = SUPPORTS.firstOrNull { it.pkg == pkg }
 
@@ -209,17 +247,12 @@ object StaticManagerCatalog {
                 "该管理器没有 ${kmi} 这一档的 KO（只备了 ${s.koByKmi.size} 档）"
             )
         val need = s.requiredVersion
-        if (need != null) {
-            if (installedVersion.isNullOrBlank())
-                return Availability(false, "读不到已装管理器的版本号，无法确认 KO 是否匹配")
-            val match = installedVersion.startsWith(need) || need.startsWith(installedVersion)
-            if (!match)
-                return Availability(
-                    false,
-                    "版本不符：KO 对应 v$need，已装 v$installedVersion。" +
-                        "静态路线不能跨管理器版本（会被判成需要更新内核）"
-                )
-        }
+        if (need != null && !versionMatches(installedVersion, need))
+            return Availability(
+                false,
+                "版本不符：KO 对应 v$need，已装 v$installedVersion。" +
+                    "静态路线不能跨管理器版本（会被判成需要更新内核）"
+            )
         return Availability(true, koAsset = ko)
     }
 }

@@ -2025,11 +2025,11 @@ fun AppRoot(
                         // 拿旧版 KO 去加载会被直接拒绝并提示「需要更新内核」。
                         // 所以只认 requiredVersion 精确相同的版本，不宽松放行。
                         val needVer = sup?.requiredVersion
-                        // 双向前缀：各家 versionName 格式不统一
-                        // （`3.3.1` / `v31457-ddce6f8a`），单向 startsWith 会误杀
-                        val versionOk = needVer.isNullOrBlank() ||
-                            m.version.trim().startsWith(needVer.trim()) ||
-                            needVer.trim().startsWith(m.version.trim())
+                        // 统一走 versionMatches：各家 versionName 格式差异极大
+                        // （V3.0.0-R1 / v3.3.1 / v31457-ddce6f8a），
+                        // 直接前缀比较会把 Nova 这种带修订后缀的判成不符。
+                        val versionOk = com.Harris.DSH.Arbiter.manager.StaticManagerCatalog
+                            .versionMatches(m.version, needVer)
                         ManagerPickRow(
                             m = m,
                             c = c,
@@ -2054,9 +2054,8 @@ fun AppRoot(
                 val selStaticKo = localKmi?.let { selSup?.koByKmi?.get(it) }
                 val selMgr = managers.firstOrNull { it.packageName == execManager }
                 val selNeedVer = selSup?.requiredVersion
-                val selVersionOk = selNeedVer.isNullOrBlank() ||
-                    selMgr?.version?.trim()?.startsWith(selNeedVer.trim()) == true ||
-                    selNeedVer.trim().startsWith(selMgr?.version?.trim() ?: "\u0000")
+                val selVersionOk = com.Harris.DSH.Arbiter.manager.StaticManagerCatalog
+                    .versionMatches(selMgr?.version, selNeedVer)
                 val staticBlocked = !execDynamic && execManager != null &&
                     (selStaticKo == null || !selVersionOk)
 
