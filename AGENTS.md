@@ -43,40 +43,61 @@
 
 ---
 
-## 一·五、⭐ 四条链的准确定义（严禁混淆）
+## 一·五、⭐ 链的两种性质（2026-12-05 用户定稿，覆盖旧的「四条链」说法）
 
-**用户明确定义，四条链是「平台 × CVE」两个维度的交叉，互不通用。**
+**旧文档写的「四条链 L1~L4 = 平台 × CVE 交叉」已过时。**
+现在只分两类，判据是**设备是不是标准安卓设备**，不是看芯片厂商：
 
-| 编号 | 链 | 平台 | 设备 | CVE | 仓库 | 入口文件 |
-|---|---|---|---|---|---|---|
-| **L1** | **K90 Max 98260** | `prague` | Redmi K90 Max（2604FRK1EC） | CVE-2026-98260 | `chains-src/repos/prague-CVE-2026-98260-OS4.0` | `src/exploit-app.c` |
-| **L2** | **玄戒 O1 98260** | `violin` | Xiaomi violin（25053RP5CC） | CVE-2026-98260 | `chains-src/repos/xring-CVE-2026-98260-OS4.0` | `native/exploit-98260.c` |
-| **L3** | **K90 Max 99491** | `prague` | Redmi K90 Max（2604FRK1EC） | CVE-2026-99491 | `chains-src/repos/prague-CVE-2026-99491` | `src/exploit-prague-99491.c` |
-| **L4** | **玄戒 O1 99491** | `violin` | Xiaomi violin（25053RP5CC） | CVE-2026-99491 | `chains-src/repos/XRING-CVE-2026-99491` | `native/xr99491.c` |
+| 类别 | 适用设备 | KO 来源 | 偏移表 | 链 id 格式 |
+|---|---|---|---|---|
+| **通用链** | **任意标准安卓设备**（不分天玑/骁龙） | 管理器标准 GKI 模块 | 外置表，按精确内核匹配 | `cve-2026-98260`（**完整 CVE，带年份**） |
+| **特殊链驱动** | 自研 SoC：玄戒 O1、海思麒麟 | 该链专属**魔改** KO | 不可用通用方式推导 | `xring-98260` / `kirin-99491` |
 
-**两个正交维度：**
+### 三条硬规则
 
-- **平台**：`prague`（Redmi K90 Max，天玑 9500，内核 6.12）↔ `violin`（玄戒 O1，内核 6.18.21-abogki553682993）
-  - prague 指纹前缀：`Redmi/prague/prague:`
-  - violin 的 link layout 使用 `violin_links_v1` / `violin_links_v2` 结构体
-- **漏洞**：`98260`（posix_timer rbtree 受控写）↔ `99491`（uhid/wacom 造设备对 + 悬空对象）
-  - 两者触发层毫无共通，共享的只有后半段（提权改 cred + KO 加载）
+1. **通用链不带任何机型代号。** `prague` 是小米给 K90 Max 的内部代号，
+   挂上去等于宣称「只适用那一台」，与通用化直接矛盾。**已全部移除。**
+2. **CVE 必须带年份。** 漏洞编号跨年重复：2025 有 98260，2026 有 98260，
+   2027 可能还有。只写 `cve-98260` 迟早撞车。
+3. **通用链禁止使用魔改 KO。** 标准 KO 是「管理器 × KMI」两个维度的产物，
+   与链无关（98260 / 64560 / 43499 / 将来的 99491 共用同一批）。
+   魔改 KO 只对自研 SoC 特殊链成立，跨链混用会**加载后崩内核**。
+
+### 现状
+
+| id | 类别 | 状态 |
+|---|---|---|
+| `cve-2026-98260` | 通用 | ✅ 已改造完成、可复现 |
+| `cve-2026-99491` | 通用 | 🔨 改造中（原 prague 99491 归入此类） |
+| `xring-98260` | 特殊（玄戒 O1） | 🔨 开发中 |
+| `xring-99491` | 特殊（玄戒 O1） | 🔨 开发中 |
+
+### 源码仓库（相对 `G:\Arbiter\chains-src\repos\`）
+
+| 用途 | 仓库 | 入口 |
+|---|---|---|
+| 通用 98260（基座） | `prague-CVE-2026-98260-OS4.0` | `src/exploit-app.c` |
+| 通用 98260（玄戒移植） | `xring-CVE-2026-98260-OS4.0` | `native/exploit-98260.c` |
+| 通用 99491 | `prague-CVE-2026-99491` | `src/exploit-prague-99491.c` |
+| 玄戒 99491 | `XRING-CVE-2026-99491` | `native/xr99491.c` |
+
+⚠️ 仓库目录名仍带 `prague` / `xring`，那是**源码来源的标识，不改**（改了就对不上上游）。
+`prague` 移除只针对「我们自己的链标识、资产目录、UI 文案」。
 
 **禁止事项：**
 
-1. **不得用 L1 的结论推断 L2/L3/L4**。L1 的偏移、profile 常量、link layout 只对 prague+98260 成立。
-2. **不得用 L1 的源码"通吃"**。`exploit-app.c` 只实现 L1。
-3. **跨平台实测会直接暴露**：把 L2 的二进制在 prague 上跑，会得到 `TARGET_PROFILE_GATE_FAIL`（已实测）；反之同理。
-4. **四条链的 LICENSE 相同**（11345B，Apache-2.0），但**技术实现完全独立**。
+1. **不得用 98260 的结论推断 99491**。两者触发层毫无共通，共享的只有后半段（提权改 cred + KO 加载）。
+2. **不得用通用链的结论推断特殊链**。玄戒用 `violin_links_v1/v2` 两套 layout，不走 AOSP 惯例。
+3. **跨平台实测会直接暴露**：把玄戒的二进制在标准设备上跑，会得到 `TARGET_PROFILE_GATE_FAIL`（已实测）。
 
 **已验证状态：**
 
 | 链 | 状态 | 证据 |
 |---|---|---|
-| L1 | ✅ **可复现** | `exploit-app.c` + `-O2 -static` 编译产物 SHA256 = `tea-orig-exploit` = `AB4E76D2…4B77CAA1`；`--stage0only` 首轮命中 |
-| L2 | ⚠️ 仅编译验证 | native 可编译（2,310,544B），但在 prague 上 `TARGET_PROFILE_GATE_FAIL`（预期内） |
-| L3 | ❓ 未验证 | 需确认设备是否有 wacom 驱动 / `/dev/uhid` 可达 |
-| L4 | ❓ 未验证 | 玄戒 O1 平台，不在本机 |
+| `cve-2026-98260` | ✅ **可复现** | `exploit-app.c` + `-O2 -static` 产物 SHA256 = `tea-orig-exploit` = `AB4E76D2…4B77CAA1`；`--stage0only` 首轮命中 |
+| `cve-2026-99491` | ❓ 未验证 | 需确认设备是否有 wacom 驱动 / `/dev/uhid` 可达 |
+| `xring-98260` | ⚠️ 仅编译验证 | native 可编译（2,310,544B），但在标准设备上 `TARGET_PROFILE_GATE_FAIL`（预期内） |
+| `xring-99491` | ❓ 未验证 | 玄戒 O1 平台，不在本机 |
 
 ---
 
@@ -419,9 +440,6 @@ boot.img（64MB）
 
 ### 🏆🏆🏆 Late Load 路线跑通（2026-12-03 11:11，SukiSU Nova，真机实测）
 
-
-### 🏆🏆🏆 Late Load 路线跑通（2026-12-03 11:11，SukiSU Nova，真机实测）
-
 **两条路线至此全部验证通过。**
 
 ```
@@ -523,32 +541,46 @@ assets/chains/98260/prague/offsets.conf             2.3 KB
 - `chainrunner/ChainEngine.kt` —— 路径解析 / SO 准备 / KO 解压 / 启动命令生成 / 独立验证
 - `chainrunner/ChainSession.kt` —— 阶段判据（`ROOT_CHILD_HOLD_PASS` 等）、验证命令、重试语义
 
-### 🗂️ KO 资产必须分区存放（2026-12-03 用户明确要求）
+### 🗂️ KO 资产：命名与分区（2026-12-05 定稿，已落地）
 
-**通用 KO** 与 **专用链魔改 KO** 性质不同，盘上必须是两个平行空间，**任何查找路径都不允许跨区回退**。
-
-| 类别 | 来源 | 适用范围 | 换链之后 |
-|---|---|---|---|
-| **通用 KO** | 管理器自己用 DDK 编的 | 管理器包名 × KMI | 仍然可用 |
-| **专用链 KO** | 针对某条链魔改的 | 只对那条链成立 | 直接作废 |
+**两类 KO 性质不同，盘上两个平行空间，任何查找路径不允许跨区回退。**
 
 ```
 files/ko/
-  generic/<pkg>/<kmi>/kernelsu.ko      ← 通用（可从各管理器 release 下载后导入）
-  dedicated/<chainId>/<file>.ko        ← 专用（随 App 打包）
+  generic/<管理器包名>/<管理器名>-<版本>-<KMI>.ko    ← 标准 KO，通用链共用
+  dedicated/<特殊链id>/<魔改名>-<KMI>.ko             ← 只给玄戒 O1 / 海思麒麟
 ```
 
-`chainId` 统一为「平台-CVE」，与 ChainCatalog 对齐：`prague-98260` / `prague-99491` / `violin-98260` / `violin-99491`。
-**四条链各自独立目录，不得合并，也不得共用一个 KO。**
+**命名的三条理由**（旧结构 `<包名>/<kmi>/kernelsu.ko` 全部命中过这些问题）：
 
-实现：`chainrunner/KoStore.kt`；`ChainEngine.Config.chainId` 决定落到哪个专用目录。
+1. 五家管理器主 KO 同名 `kernelsu.ko`，脱离目录就分不清是谁的
+2. MapleSU 的真实模块名是 **`maplesu_ultra_bridge`**，叫 kernelsu.ko 名不副实
+3. 曾有两套约定并存（`kernelsu.ko` vs `<前缀>-<版本>-<kmi>.ko`），其中一套是死代码
+
+**`dedicated/` 只给自研 SoC。** 通用链（`cve-2026-98260` 等）**不出现在** dedicated 下 ——
+标准 KO 是「管理器 × KMI」两个维度的产物，与链无关，98260 / 64560 / 43499 / 将来的 99491 共用同一批。
+
+**当前 8 家 × 8 档 KMI = 64 个 KO，共 38.2 MB，全部随包**（用户要求：静态支持必须离线可用）：
+
+| 管理器 | 包名 | 锁定版本 | KO 来源 |
+|---|---|---|---|
+| KernelSU | `me.weishu.kernelsu` | 3.3.1 | Release |
+| KernelSU Next | `com.rifsxd.ksunext` | 3.4.2 | Release |
+| SukiSU Nova | `com.sukisu.nova` | 3.0.0 | Release |
+| MapleSU | `dev.maplesu.manager` | 5.2.1 | Release（模块名 maplesu_ultra_bridge） |
+| XEC / Ultra | `com.xecpro.kernel` | 31457 | Release |
+| 7kimisu | `com.sevenk.core` | **2.27** | LKM artifact 只发行到 2026-09-24，之后无新构建 |
+| FinaSU | `me.yuki.fina` | **1.8.2** | kernel-bundle |
+| Pseudo-SterSU | `io.github.fixz.stersu` | **3.3.4** | Release 前 2 小时的 artifact（main 分支构建无版本号，已弃用） |
+
+⚠️ **静态路线锁版本是硬要求**：KO 装到更新的管理器上会被判「内核需要更新」。
+
+**获取 KO 的省流量技巧**（本次实测有效）：
+GitHub Actions artifact / Release 附件可用 HTTP Range 只取中央目录再精确提取单个文件。
+例：FinaSU 41.79 MB 的 `kernel-bundle.zip` 里 8 个 KO 只占 1.45 MB，
+其余是 6 个各 ~10 MB 的 ksud 二进制 —— **Range 提取省掉 96.5% 流量**。
 
 ⚠️ 混用的后果不是「可能不支持」，而是**加载后崩内核**（KCFI 类型字 / 结构体布局全不符）。
-
-**待办**：
-- [ ] 目前只有 `prague-98260` 一份 KO（从茶叶链扒出来的）
-- [ ] 另外三条链的魔改 KO 需要各自准备
-- [ ] `generic/` 区目前**完全为空** —— 需要按管理器 × KMI 从各自 release 下载后导入
 
 ### ⚠️ 管理器差异：KO 位置和名字各家都不同
 
@@ -758,10 +790,10 @@ BRIDGE_ONLY_EXIT
 
 | 内容 | 路径 |
 |---|---|
-| **L1** 源码（prague 98260，自带 main，可直接编译成 native） | `G:\Arbiter\chains-src\repos\prague-CVE-2026-98260-OS4.0\src\exploit-app.c`（268KB，6646 行） |
-| **L2** 源码（violin 98260，**独立工程，不是 L1 的 native 版**） | `G:\Arbiter\chains-src\repos\xring-CVE-2026-98260-OS4.0\native\exploit-98260.c`（387KB，9094 行） |
-| **L3** 源码（prague 99491，uhid/wacom） | `G:\Arbiter\chains-src\repos\prague-CVE-2026-99491\src\exploit-prague-99491.c` |
-| **L4** 源码（violin 99491） | `G:\Arbiter\chains-src\repos\XRING-CVE-2026-99491\native\xr99491.c` |
+| **cve-2026-98260** 源码（基座，自带 main，可直接编译成 native） | `G:\Arbiter\chains-src\repos\prague-CVE-2026-98260-OS4.0\src\exploit-app.c`（268KB，6646 行） |
+| **xring-98260** 源码（**独立工程，不是通用链的 native 版**） | `G:\Arbiter\chains-src\repos\xring-CVE-2026-98260-OS4.0\native\exploit-98260.c`（387KB，9094 行） |
+| **cve-2026-99491** 源码（uhid/wacom） | `G:\Arbiter\chains-src\repos\prague-CVE-2026-99491\src\exploit-prague-99491.c` |
+| **xring-99491** 源码 | `G:\Arbiter\chains-src\repos\XRING-CVE-2026-99491\native\xr99491.c` |
 | 茶叶源码（stage0 全部实现，58KB） | `G:\Arbiter\chain-native\B-茶叶源码.zip` → `src/race_98260.inc` + `src/tea-stage0-key-functions.c` |
 | **茶叶成功日志（黄金基线）** | 同 zip 的 `logs/tea-success.log`，也在 `G:\Arbiter\chain-native\tea-stage0only.log` |
 | 茶叶成品二进制 | `G:\Arbiter\chain-native\tea-orig-exploit`（2.2MB，**未 strip**，5820 符号，ELF aarch64 静态） |
@@ -793,47 +825,12 @@ BRIDGE_ONLY_EXIT
 
 ---
 
-## 八、历史分析：stage0 抢页（2026-12-02 第六轮答复后重新定性）
+## 八、历史基线数据（stage0 抢页，仅供对照）
 
-> ⚠️ **本节是历史分析，不是当前状态。**
-> 同日 16:2x 已在同一台设备上跑通完整链路（见第九节），2026-12-03 又实测了 late-load 路线。
-> 保留本节是因为里面的 order 模型修正（`send(8192)` 走 page allocator order-2）依然有效，
-> 但**不要再按这里的「卡点」去调抢占参数**。
+> ⚠️ **不是当前状态。** 完整链路在 2026-12-02 已跑通（见第九节），12-03 又验证了 late-load。
+> **不要按这里的「卡点」去调抢占参数。** 只保留两组实测数值供日后对照。
 
-**现象**：18 轮全部 `touched=0`，`boot_id` 未改写，且不 panic。
-
-**⭐ 新定性（V1 实测后修正）**：不是「抢不到」，而是**分配档位不匹配 + 覆盖范围不足**。
-- spray 实际走 **page allocator order-2（16KB）**（V1 实测：`kmalloc-8k` 不变、无 `kmalloc-16k`、`skbuff_head_cache` +200）
-- B 片是 `posix_timers_cache` 的 **order-1（8KB）** ⇒ 两者不同档，`pcp->lists` 不互借
-- 唯一通路：B 片 `discard_slab → __free_pages → free_area[1]` 后靠 buddy **合并 1 次升到 order-2**（比原来以为的 3 次容易）
-- **而且**：spray 只发 8192 字节，order-2 块是 16384 ⇒ **只覆盖前半**，B 片若在 offset 8192 则永远盖不到（50% 浪费）
-- 喷更多次没用（18000 vs 60000 都一样）⇒ 瓶颈不在数量，在「档位 + 覆盖」
-
-**关键证据（两边日志并排，茶叶 AI 的对比）**：
-
-| 项 | 参考实现（命中） | 我们（miss） |
-|---|---|---|
-| force_rcu 前片数 | 42 | 35 |
-| drain 后片数 | 26 | 19 |
-| `SLAB_SLICE_DROP` | 42→26（掉16） | 35→19（掉16） |
-| drain 放行时刻 | **2398 ms** | **1640 ms** |
-| spray 次数 | 18000 | 60000 |
-| `TIMER_HOLD gained` | **288**（9片） | **184**（≈5.75片） |
-
-**两边掉片数完全一样（都是 16）** ⇒ **B 片在两边都 discard 了**，「B 片没 discard」这条嫌疑排除。
-
-**真正的差异是时间**：参考实现 drain 用 2398ms，我们 1640ms，差 **758ms** —— 可能就是 B 片完成「pcp → buddy → 合并到 order-2」所需时间。**放行越早，合并越没发生，order-2 分配就从别处拿页。**
-
-**`touched=0` 的含义也要修正**：`arb_spray_scan()` 检查的是**收回来的 fragment 副本**，所以它**只能回答「spray 有没有覆盖 B 片」，不能回答「B 片后来怎么了」**。B 片另有一条出路：被 `drain_timer_freelist()` 的 SIGEV_NONE 占位 `kmem_cache_zalloc` 拿到并清零 → `+0x78=0` → `rb_erase` 读 `parent==NULL` → 走 `if (parent)` 跳过分支 → **无害收敛，不 panic 也不改写**。这正是「不崩但也没中」的解释。
-
-**另一处必须修的问题**：`checked=60000` 与 `ARB_SPRAY_REPEATS=3`（6000×3=18000）对不上，说明**发送循环次数与 scan 读取长度不一致** → 字节流错位 → `touched` 读数不可信。**必须先对齐，否则所有读数作废。**
-
-**茶叶 AI 给出的验证顺序**：
-- **V1（10分钟）**：探针从 `kmalloc-8k` 换成 **`kmalloc-16k`**，跑 192 次 `send(8192)` 看 `active_objs` 是否涨 ≈192。涨 ⇒ 走 slab，page frag 假设坐实。
-- **V2（半天）**：drain 放行后再固定等 **800ms** 才喷（对齐 2398ms），同时采 drain PASS 时刻与 spray 之后的 `slabs` 和 `free_area[1]`/`free_area[3]`。
-- **V3（半天）**：`ARB_NO_SPRAY=1` 时补读 `slabs`（此前只验证了「不 panic」，没读片数）。
-
-**茶叶成功日志的关键数值（黄金基线，用于对照）**：
+**茶叶成功日志（黄金基线）**：
 ```
 SLAB_BASELINE active=704 total=832
 RCU_FORCE elapsed_us=78944
@@ -853,7 +850,12 @@ SLAB_SLICE_DROP attempt=1 before=36 after=24
 TIMER_HOLD stage=pre_reap held=288 active=768 total=768 gained=288
 BOOTID_WRITE_PASS attempt=1 q0=0xffffff800269f0d8 q1=0xffffffebf776e280 slide=0x2b75200000
 ```
-> 注意：本机这次 drain 等了 **10516ms** 仍命中 ⇒ **不存在「等太久页会被抢走」的问题**，B 片会一直留在那里。此前「105ms 归还所以必须早喷」的推断不成立。
+> 本机 drain 等了 **10516ms** 仍命中 ⇒ **不存在「等太久页会被抢走」的问题**，B 片会一直留在那里。
+
+**三条已被实测推翻的旧推断，别再用来做决策**：
+1. ~~「105ms 归还所以必须早喷」~~ → 实测等 10.5 秒仍命中
+2. ~~「order-1 不需合并所以更稳」~~ → 7872 版本 3 次只成 1 次，且 miss 即崩
+3. ~~「`SLAB_SLICE_KEEP/DROP` 能判断 B 片状态」~~ → 读的是总片数，两条路径都是运气
 
 ---
 
