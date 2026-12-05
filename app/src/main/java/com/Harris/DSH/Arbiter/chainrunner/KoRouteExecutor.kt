@@ -255,8 +255,20 @@ class StaticKoExecutor : KoRouteExecutor {
         )
     }
 
+    /**
+     * 判据必须与 `native/arbkold.c` 的真实输出对齐。
+     *
+     * 它只打这两种：
+     *  - `KO_LOAD_PASS`                      —— 符号全填上 + finit_module 返回 0
+     *  - `KO_FINIT_MODULE result=0 errno=0`  —— 内核接受了模块
+     *
+     * ⚠️ 以前这里写的是 `finit_module rc=0`，那是**不存在的字符串**
+     * （源码里从来没这么打印过），等于这条判据永远为假。
+     * 只靠 `KO_LOAD_PASS` 才侥幸没暴露。
+     */
     override fun isSuccess(output: String): Boolean =
-        output.contains("KO_LOAD_PASS") || output.contains("finit_module rc=0")
+        output.contains("KO_LOAD_PASS") ||
+            output.contains("KO_FINIT_MODULE result=0")
 }
 
 /** KMI 覆盖判定（供各执行器复用，避免重复维护列表）。 */

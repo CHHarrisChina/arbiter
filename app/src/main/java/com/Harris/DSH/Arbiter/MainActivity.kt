@@ -1542,6 +1542,17 @@ fun AppRoot(
                                     // execFast 新开一次交易拿不到干净输出，会误判成「未加载」。
                                     val arbvMod = java.util.concurrent.atomic.AtomicInteger(-1)
                                     val awaitingArbv = java.util.concurrent.atomic.AtomicBoolean(false)
+                                    /**
+                                     * 静态路线：libarbkold 自己报的成功信号。
+                                     *
+                                     * 与 `native/arbkold.c` 的真实输出对齐：
+                                     *  - `KO_LOAD_PASS`                      —— 符号全填上 + finit_module 成功
+                                     *  - `KO_FINIT_MODULE result=0 errno=0`  —— 内核接受了模块
+                                     *
+                                     * 判据与 [com.Harris.DSH.Arbiter.chainrunner.StaticKoExecutor.isSuccess]
+                                     * 保持一致（那边是接口契约，这边是实际接线）。
+                                     */
+                                    val arbkoldOk = java.util.concurrent.atomic.AtomicBoolean(false)
                                     // 动态路线：一旦看到 root shell 就绪，立刻把 late-load 喂进去。
                                     // SO 的 child 在 ROOT_CHILD_HOLD_PASS 之后 exec sh -i，
                                     // 此时 stdin 归我们接管；SO 一退出 root 就没了，所以必须抢在这个窗口。
@@ -1597,6 +1608,13 @@ fun AppRoot(
                                                     arbvMod.set(n)
                                                     awaitingArbv.set(false)
                                                 }
+                                            }
+                                            // 静态路线：libarbkold 自报的成功信号。
+                                            // 这是最直接的证据——它填完符号并 finit_module 后才会打。
+                                            if (line.contains("KO_LOAD_PASS") ||
+                                                line.contains("KO_FINIT_MODULE result=0")
+                                            ) {
+                                                arbkoldOk.set(true)
                                             }
                                             logWrite(line)
 
@@ -1658,6 +1676,79 @@ fun AppRoot(
                                                         "→ 调用 KO 加载器（slide=0x$slideHex）"
                                                     logWrite("→ 静态 KO 加载开始")
                                                     ExploitRunner.writeRaw(c1)
+
+                                                    // ── 静态路线必须自己收尾 ──
+                                                    //
+                                                    // 不能指望 onExit：静态路线 interactive=true，
+                                                    // SO 的 child 是 `sh -i`，root shell 一直活着，
+                                                    // SO 进程根本不退出 —— onExit 永远等不到。
+                                                    // 之前就是因此卡在「提权中」不弹窗。
+                                                    //
+                                                    // 两条证据任一成立即算成功：
+                                                    //  1. libarbkold 自己报 KO_LOAD_PASS 或
+                                                    //     KO_FINIT_MODULE result=0
+                                                    //  2. root shell 自己数 /proc/modules 得到 >0
+                                                    //     （不能用新通道 verify()：此刻 Shevery 被
+                                                    //      SO 的 root shell 占着，新开交易拿不到干净输出）
+                                                    var koOk = arbkoldOk.get()
+                                                    for (i in 1..12) {
+                                                        if (koOk) break
+                                                        kotlinx.coroutines.delay(1500)
+                                                        if (arbkoldOk.get()) { koOk = true; break }
+                                                        ExploitRunner.writeRaw(
+                                                            "echo '---ARBV---'; " +
+                                                                "grep -cE 'kernelsu|kpm|ksu|maplesu' " +
+                                                                "/proc/modules 2>/dev/null || true"
+                                                        )
+                                                        kotlinx.coroutines.delay(1500)
+                                                        val n = arbvMod.get()
+                                                        if (n > 0) { koOk = true; break }
+                                                        logWrite(
+                                                            "  静态 KO 验证 $i/12：" +
+                                                                "arbkold=${arbkoldOk.get()} " +
+                                                                "模块数=${if (n < 0) "未回" else n}"
+                                                        )
+                                                    }
+                                                    // 兜底：root shell 全程没回话时才用独立通道试一次
+                                                    if (!koOk) {
+                                                        koOk = runCatching {
+                                                            com.Harris.DSH.Arbiter.chainrunner
+                                                                .ChainEngine.verify()
+                                                        }.getOrDefault(false)
+                                                        logWrite("  兜底独立通道验证：${if (koOk) "通过" else "未通过"}")
+                                                    }
+
+                                                    soFinished = true
+                                                    if (koOk) {
+                                                        exploitLog = exploitLog +
+                                                            "✅ KO 已加载（静态 finit_module 成功）"
+                                                        logWrite("✅ KO 已加载（静态）")
+                                                        rootGranted = true
+                                                        SuBridge.rememberGranted(ctx, true)
+                                                        exploiting = true
+                                                        exploitState = ExploitUiState.Done
+                                                        showSuccessEffect = true
+                                                    } else {
+                                                        exploitLog = exploitLog +
+                                                            "❌ KO 未加载（libarbkold 与 /proc/modules 均未确认）"
+                                                        exploitLog = exploitLog +
+                                                            "   看上面加载器输出：常见是 KSU_SYM_MISS 或符号表缺字段"
+                                                        logWrite("❌ 静态 KO 未加载")
+                                                        exploiting = false
+                                                        exploitState = ExploitUiState.Done
+                                                        exploitFailReason = ExploitFailReason.KoFail
+                                                    }
+                                                    // 关掉 root shell，否则它会一直挂着占通道
+                                                    runCatching { ExploitRunner.stop() }
+                                                    // 刷新设备状态，首页三态才会变成「已越狱」
+                                                    val sp = withContext(Dispatchers.IO) {
+                                                        runCatching { DeviceProbe.probe(ctx, true) }.getOrNull()
+                                                    }
+                                                    val spm = withContext(Dispatchers.IO) {
+                                                        runCatching { PermProbe.probe(ctx) }.getOrNull()
+                                                    }
+                                                    if (sp != null) profile = sp
+                                                    if (spm != null) permState = spm
                                                 }
                                             }
 
