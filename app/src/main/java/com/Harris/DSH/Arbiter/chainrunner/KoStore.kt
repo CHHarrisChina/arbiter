@@ -133,6 +133,42 @@ object KoStore {
         }.getOrDefault(emptyList())
 
     /**
+     * 把 assets 里**所有**管理器的通用 KO 一次性铺到私有沙盒。
+     *
+     * 在 App 启动时就调，而不是等到走静态路线才调 —— 用户打开「静态支持」列表
+     * 就该看到本机沙盒里真实躺着哪些档，而不是等选了才铺。
+     *
+     * 布局（两类绝不混放）：
+     * ```
+     * files/ko/generic/<管理器包名>/<kmi>/kernelsu.ko     通用：按管理器 × KMI
+     * files/ko/dedicated/<chainId>/<file>.ko              专用：按链 id
+     * ```
+     *
+     * @return 铺好的 (管理器包名 → KMI 个数) 映射
+     */
+    fun seedAllGenericFromAssets(ctx: Context): Map<String, Int> {
+        val out = LinkedHashMap<String, Int>()
+        val pkgs = runCatching { ctx.assets.list("ko/generic")?.toList() }.getOrNull()
+            ?: return out
+        for (pkg in pkgs.sorted()) {
+            val n = seedGenericFromAssets(ctx, pkg)
+            if (n > 0) out[pkg] = n
+        }
+        return out
+    }
+
+    /** 沙盒里当前实际就位的通用 KO 概览（供 UI 显示真实状态）。 */
+    fun genericInventory(ctx: Context): Map<String, List<String>> = runCatching {
+        val genericRoot = File(root(ctx), "generic")
+        genericRoot.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }
+            ?.associate { pkg ->
+                pkg.name to (pkg.listFiles()
+                    ?.filter { p -> p.isDirectory && File(p, "kernelsu.ko").isFile }
+                    ?.map { it.name }?.sorted() ?: emptyList())
+            } ?: emptyMap()
+    }.getOrDefault(emptyMap())
+
+    /**
      * 把打包装进 APK 的 KO 解到指定位置。
      *
      * 已存在且非空就跳过 —— 这个目录会被 root 读过，不要每次启动都重写。

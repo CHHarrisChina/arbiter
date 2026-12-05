@@ -431,7 +431,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 初始化 Shizuku 执行器（懒绑定需要 applicationContext）
+        // 初始 Shizuku 执行器（懒绑定需要 applicationContext）
         runCatching { ShizukuExecutor.init(this) }
+        // 把 assets 里的通用 KO 一次性铺到私有沙盒（按 管理器 × KMI 分区）。
+        // 必须在启动时做：用户打开「静态支持」列表就该看到沙盒里真实躺着哪些档，
+        // 而不是等选了管理器、走到 prepareKo 才铺。
+        Thread {
+            runCatching { com.Harris.DSH.Arbiter.chainrunner.KoStore.seedAllGenericFromAssets(this) }
+        }.start()
         // ShellRouter 需要 context 才能确认「包是否还装着」
         runCatching { com.Harris.DSH.Arbiter.shell.ShellRouter.init(this) }
         // 首次启动：把 assets 里的基线偏移表铺到 files/chains/<CVE>/<platform>/
@@ -1981,7 +1988,8 @@ fun AppRoot(
                     c = c,
                     title = "静态 · 自带 KO",
                     badge = null,
-                    desc = "用本机偏移表填符号，由 SO 直接 finit_module。要求内核表精确匹配，可控性最高。",
+                    desc = "由独立的 KO 加载器（libarbkold）读偏移表填符号后 finit_module，" +
+                        "SO 全程不参与。要求内核表精确匹配，可控性最高。",
                     selected = !execDynamic,
                 ) { execDynamic = false }
 
