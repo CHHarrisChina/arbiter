@@ -26,8 +26,30 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+
+      # 环境自检：把所有“环境不对”的情况压在这一步报出来。
+      # 否则同样的问题会拖到 Build 那一步，报一句看不出根因的话。
+      - name: 环境自检
+        run: |
+          echo "--- java ---"
+          java -version 2>&1
+          echo "JAVA_HOME=$JAVA_HOME"
+          echo "--- gradle.properties 里的 java.home ---"
+          grep -n 'org.gradle.java.home' gradle.properties || echo '(未设置，使用 JAVA_HOME)'
+          echo "--- disk ---"
+          df -h / | tail -1
+          echo "--- android sdk ---"
+          ls "$ANDROID_HOME" 2>/dev/null | head -10 || echo "(ANDROID_HOME 未设置)"
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      # 单独一步验证 Gradle 真的能起来。
+      # 之前 gradle.properties 里那条 C:/... 的 java.home 会让
+      # 真正的构建在几十秒后才莫名其妙失败，这里提前暴露。
+      - name: 验证 Gradle 可用
+        run: gradle --version
+
       - name: Accept licenses
         run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
       - name: Download chains assets
@@ -36,6 +58,7 @@ jobs:
             curl -L --retry 3 --max-time 1800 -o /tmp/chains.zip "https://github.com/CHHarrisChina/exploit-ui/releases/download/payload-v1/chains-assets.zip" && break
             echo "retry $i"; sleep 5
           done
+          ls -l /tmp/chains.zip || { echo "::error title=chains-assets 下载失败::拿不到 payload-v1/chains-assets.zip"; exit 1; }
           unzip -q -o /tmp/chains.zip -d /tmp/chains
           mkdir -p app/src/main/assets
           cp -r /tmp/chains/chains app/src/main/assets/ 2>/dev/null || cp -r /tmp/chains/* app/src/main/assets/
@@ -53,7 +76,7 @@ jobs:
         env:
           ARBITER_KEYSTORE: ${{ secrets.ARBITER_KEYSTORE }}
       - name: Build debug
-        # 这两个环境变量名是 build.gradle.kts 里 signingConfigs 读的，
+        # 这几个环境变量名是 build.gradle.kts 里 signingConfigs 读的，
         # 之前和上面注入的 ARBITER_KEYSTORE / ARBITER_PASSWORD 对不上，
         # 那段配置实际上是死的。这里补上，让两边名字一致。
         env:
