@@ -1,0 +1,79 @@
+name: Build native (libchain / libarbkold)
+
+# 为什么单独一条工作流：
+#   jniLibs 里那两个 .so 一直是手工编译后提交的，仓库里没有任何可复现的构建路径。
+#   源码改了忘了重编、或者换台机器，产物和源码就会不一致，而且 CI 查不出来。
+#   这条工作流只负责「证明源码能编出同样的东西」，不覆盖仓库里的产物，
+#   也不碰 APK 签名链路，所以不需要任何 Secrets。
+
+on:
+  push:
+    branches: [ main, 'ci/**' ]
+    paths:
+      - 'native/**'
+      - '.github/workflows/native.yml'
+  workflow_dispatch:
+
+jobs:
+  build-native:
+    name: Compile native (${{ github.ref_name }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK
+        run: |
+          sdkmanager --install "ndk;29.0.14206865" > /dev/null
+          echo "NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          ls -d "$ANDROID_HOME/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin"
+
+      - name: Compile
+        run: |
+          set -euo pipefail
+          # minSdk=33 → android33；不加 -lpthread（Android 的 pthread 在 libc 里，加了反而链接失败）
+          CC="$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang"
+          "$CC" --version | head -1
+          cd native
+          "$CC" -O2 -static -I. exploit-app.c -o /tmp/libchain.so
+          "$CC" -O2 -static       arbkold.c   -o /tmp/libarbkold.so
+          ls -l /tmp/libchain.so /tmp/libarbkold.so
+
+      - name: Verify ELF
+        run: |
+          set -euo pipefail
+          for f in /tmp/libchain.so /tmp/libarbkold.so; do
+            magic=$(head -c 4 "$f" | od -An -tx1 | tr -d ' \n')
+            [ "$magic" = "7f454c46" ] || { echo "::error::$f 不是 ELF（magic=$magic）"; exit 1; }
+            file "$f" | grep -q 'ARM aarch64'      || { echo "::error::$f 架构不是 aarch64"; exit 1; }
+            file "$f" | grep -q 'statically linked' || { echo "::error::$f 不是静态链接"; exit 1; }
+            echo "OK  $f"
+          done
+
+      - name: Compare with committed binaries
+        run: |
+          # 只报告差异，不让它失败 —— 编译器版本不同会出现字节差异，
+          # 真正要断言的是「能编出来 + 架构对 + 静态链接」。
+          echo '| file | committed | built | sha256(built) |'
+          echo '|---|---|---|---|'
+          for pair in 'libchain.so' 'libarbkold.so'; do
+            committed="app/src/main/jniLibs/arm64-v8a/$pair"
+            built="/tmp/$pair"
+            cs=$(stat -c %s "$committed" 2>/dev/null || echo '-')
+            bs=$(stat -c %s "$built")
+            sh=$(sha256sum "$built" | cut -d' ' -f1 | cut -c1-16)
+            echo "| $pair | $cs | $bs | $sh… |"
+          done
+          shasum=$(sha256sum /tmp/libchain.so /tmp/libarbkold.so)
+          echo "$shasum"
+
+      - name: Upload built binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-arm64
+          path: |
+            /tmp/libchain.so
+            /tmp/libarbkold.so
