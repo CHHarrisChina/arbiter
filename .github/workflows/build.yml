@@ -3,16 +3,26 @@ on:
   push:
     branches: [ main ]
   workflow_dispatch:
+
+# 需要写仓库的权限：构建结束后把诊断信息推到 ci-logs 分支，
+# 这样不靠截图也能知道哪一步、为什么红。
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
+      - name: 初始化日志目录
+        run: mkdir -p ci-logs
+
       # 守卫：.gitignore 里 app/src/main/assets/* 是通配忽略，
       # 新加的资产默认会掉进黑洞 —— 本机跑得好好的，换台机器就没了，
       # 而 git status 里完全看不出来。这里把它变成硬错误。
       - name: 拒绝被静默忽略的 assets
+        id: assets_guard
         run: |
           ignored=$(git ls-files --others --ignored --exclude-standard app/src/main/assets || true)
           if [ -n "$ignored" ]; then
@@ -27,76 +37,153 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      # 环境自检：把所有“环境不对”的情况压在这一步报出来。
-      # 否则同样的问题会拖到 Build 那一步，报一句看不出根因的话。
+      # 环境自检：把所有“环境不对”的情况压在这一步报出来，
+      # 而不是拖到几十秒后才报一句看不出根因的话。
       - name: 环境自检
+        id: env_check
         run: |
-          echo "--- java ---"
-          java -version 2>&1
-          echo "JAVA_HOME=$JAVA_HOME"
-          echo "--- gradle.properties 里的 java.home ---"
-          grep -n 'org.gradle.java.home' gradle.properties || echo '(未设置，使用 JAVA_HOME)'
-          echo "--- disk ---"
-          df -h / | tail -1
-          echo "--- android sdk ---"
-          ls "$ANDROID_HOME" 2>/dev/null | head -10 || echo "(ANDROID_HOME 未设置)"
+          {
+            echo "--- java ---"
+            java -version 2>&1
+            echo "JAVA_HOME=$JAVA_HOME"
+            echo "--- gradle.properties 里的 java.home ---"
+            grep -n 'org.gradle.java.home' gradle.properties || echo '(未设置，使用 JAVA_HOME)'
+            echo "--- disk ---"
+            df -h / | tail -1
+            echo "--- android sdk ---"
+            echo "ANDROID_HOME=$ANDROID_HOME"
+            ls "$ANDROID_HOME" 2>/dev/null | head -20 || echo "(ANDROID_HOME 未设置)"
+            echo "--- sdkmanager ---"
+            command -v sdkmanager || echo '(不在 PATH)'
+          } 2>&1 | tee ci-logs/env.log
 
       - name: Setup Gradle
+        id: gradle_setup
         uses: gradle/actions/setup-gradle@v4
+        with:
+          # 仓库里没有 gradlew，这里显式给版本，避免 setup-gradle 无从判断
+          gradle-version: '9.9.2'
 
-      # 单独一步验证 Gradle 真的能起来。
-      # 之前 gradle.properties 里那条 C:/... 的 java.home 会让
-      # 真正的构建在几十秒后才莫名其妙失败，这里提前暴露。
       - name: 验证 Gradle 可用
-        run: gradle --version
+        id: gradle_check
+        run: gradle --version 2>&1 | tee ci-logs/gradle.log
 
       - name: Accept licenses
-        run: yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
+        id: licenses
+        run: |
+          set +e
+          if command -v sdkmanager >/dev/null 2>&1; then
+            yes | sdkmanager --licenses > ci-logs/licenses.log 2>&1
+            echo "licenses done rc=$?"
+          else
+            echo "sdkmanager 不在 PATH，跳过" | tee -a ci-logs/licenses.log
+          fi
+          tail -5 ci-logs/licenses.log
+
       - name: Download chains assets
+        id: chains
         run: |
           for i in 1 2 3; do
-            curl -L --retry 3 --max-time 1800 -o /tmp/chains.zip "https://github.com/CHHarrisChina/exploit-ui/releases/download/payload-v1/chains-assets.zip" && break
+            curl -L --retry 3 --max-time 1800 -o /tmp/chains.zip \
+              "https://github.com/CHHarrisChina/exploit-ui/releases/download/payload-v1/chains-assets.zip" && break
             echo "retry $i"; sleep 5
           done
-          ls -l /tmp/chains.zip || { echo "::error title=chains-assets 下载失败::拿不到 payload-v1/chains-assets.zip"; exit 1; }
-          unzip -q -o /tmp/chains.zip -d /tmp/chains
+          ls -l /tmp/chains.zip 2>&1 | tee ci-logs/chains.log
+          [ -s /tmp/chains.zip ] || { echo "::error title=chains-assets 下载失败::拿不到 payload-v1/chains-assets.zip"; exit 1; }
+          unzip -q -o /tmp/chains.zip -d /tmp/chains 2>&1 | tee -a ci-logs/chains.log
           mkdir -p app/src/main/assets
           cp -r /tmp/chains/chains app/src/main/assets/ 2>/dev/null || cp -r /tmp/chains/* app/src/main/assets/
-          echo "=== assets 大小 ==="; du -sh app/src/main/assets/chains 2>/dev/null || du -sh app/src/main/assets
+          du -sh app/src/main/assets/chains 2>/dev/null | tee -a ci-logs/chains.log
+
       - name: Setup signing
+        id: signing
         run: |
-          echo "$ARBITER_KEYSTORE" | base64 -d > app/arbiter.keystore
-          echo "keystore: $(ls -la app/arbiter.keystore | awk '{print $5}') bytes"
-          # 空文件说明 Secret 缺失或名字对不上，早点报出来，
-          # 否则会拖到 apksigner 那一步才报一句莫名其妙的失败。
+          {
+            echo "$ARBITER_KEYSTORE" | base64 -d > app/arbiter.keystore
+            echo "keystore: $(wc -c < app/arbiter.keystore) bytes"
+          } 2>&1 | tee ci-logs/signing.log
           if [ ! -s app/arbiter.keystore ]; then
             echo "::error title=签名密钥为空::secrets.ARBITER_KEYSTORE 缺失或不是有效的 base64 keystore"
             exit 1
           fi
         env:
           ARBITER_KEYSTORE: ${{ secrets.ARBITER_KEYSTORE }}
+
       - name: Build debug
-        # 这几个环境变量名是 build.gradle.kts 里 signingConfigs 读的，
-        # 之前和上面注入的 ARBITER_KEYSTORE / ARBITER_PASSWORD 对不上，
-        # 那段配置实际上是死的。这里补上，让两边名字一致。
+        id: build
         env:
           ARBITER_KEYSTORE_PATH: app/arbiter.keystore
           ARBITER_STORE_PASSWORD: ${{ secrets.ARBITER_PASSWORD }}
           ARBITER_KEY_ALIAS: arbiter
         run: |
           set -o pipefail
-          gradle assembleDebug --no-daemon 2>&1 | tail -80
+          gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee ci-logs/build.log | tail -80
+
       - name: Sign APK (apksigner)
+        id: apksign
         run: |
-          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          BT=$(ls -d $ANDROID_HOME/build-tools/* 2>/dev/null | sort -V | tail -1)
           echo "build-tools: $BT"
           APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -1)
           echo "APK: $APK"
-          $BT/apksigner sign --ks app/arbiter.keystore --ks-pass pass:"$ARBITER_PASSWORD" --ks-key-alias arbiter --key-pass pass:"$ARBITER_PASSWORD" --out app/build/outputs/apk/arbiter-signed.apk "$APK"
+          [ -n "$APK" ] || { echo "::error title=没有产出 APK::app/build/outputs/apk/debug 下找不到 apk"; exit 1; }
+          $BT/apksigner sign --ks app/arbiter.keystore --ks-pass pass:"$ARBITER_PASSWORD" \
+            --ks-key-alias arbiter --key-pass pass:"$ARBITER_PASSWORD" \
+            --out app/build/outputs/apk/arbiter-signed.apk "$APK"
           $BT/apksigner verify --print-certs app/build/outputs/apk/arbiter-signed.apk | head -3
         env:
           ARBITER_PASSWORD: ${{ secrets.ARBITER_PASSWORD }}
+
       - uses: actions/upload-artifact@v4
+        if: success()
         with:
           name: apk
           path: app/build/outputs/apk/arbiter-signed.apk
+
+      # ★ 关键一步：不管成功还是失败，都把各步骤结果与日志尾部推回 ci-logs 分支。
+      #   目的是让远程（看不到 Actions 页面的人/工具）能直接读到原因，
+      #   而不是靠截图和猜。
+      - name: 把诊断结果写回 ci-logs 分支
+        if: always()
+        continue-on-error: true
+        run: |
+          out=ci-logs/last-run.md
+          {
+            echo "# CI 结果"
+            echo
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 提交 | $GITHUB_SHA |"
+            echo "| 事件 | $GITHUB_EVENT_NAME |"
+            echo "| run | #$GITHUB_RUN_NUMBER |"
+            echo
+            echo "## 步骤结果"
+            echo
+            echo "| 步骤 | 结果 |"
+            echo "|---|---|"
+            echo "| 拒绝被静默忽略的 assets | ${{ steps.assets_guard.outcome }} |"
+            echo "| 环境自检 | ${{ steps.env_check.outcome }} |"
+            echo "| Setup Gradle | ${{ steps.gradle_setup.outcome }} |"
+            echo "| 验证 Gradle 可用 | ${{ steps.gradle_check.outcome }} |"
+            echo "| Accept licenses | ${{ steps.licenses.outcome }} |"
+            echo "| Download chains assets | ${{ steps.chains.outcome }} |"
+            echo "| Setup signing | ${{ steps.signing.outcome }} |"
+            echo "| Build debug | ${{ steps.build.outcome }} |"
+            echo "| Sign APK | ${{ steps.apksign.outcome }} |"
+            echo
+            for f in ci-logs/env.log ci-logs/gradle.log ci-logs/licenses.log ci-logs/chains.log ci-logs/signing.log ci-logs/build.log; do
+              [ -f "$f" ] || continue
+              echo "## $f"
+              echo '```'
+              tail -120 "$f"
+              echo '```'
+              echo
+            done
+          } > "$out"
+          wc -l "$out"
+          git config user.name "ci-diagnostics"
+          git config user.email "ci@localhost"
+          git checkout -B ci-logs
+          git add -f ci-logs
+          git commit -m "ci: run #$GITHUB_RUN_NUMBER 诊断（$GITHUB_SHA）" || echo "无变更"
+          git push -f origin ci-logs
