@@ -8,6 +8,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # 守卫：.gitignore 里 app/src/main/assets/* 是通配忽略，
+      # 新加的资产默认会掉进黑洞 —— 本机跑得好好的，换台机器就没了，
+      # 而 git status 里完全看不出来。这里把它变成硬错误。
+      - name: 拒绝被静默忽略的 assets
+        run: |
+          ignored=$(git ls-files --others --ignored --exclude-standard app/src/main/assets || true)
+          if [ -n "$ignored" ]; then
+            echo "::error title=assets 被 .gitignore 忽略::下面这些文件不会进仓库，换台机器就会消失，请调整 .gitignore 白名单"
+            echo "$ignored"
+            exit 1
+          fi
+          echo "assets 无被静默忽略的文件"
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -30,9 +44,22 @@ jobs:
         run: |
           echo "$ARBITER_KEYSTORE" | base64 -d > app/arbiter.keystore
           echo "keystore: $(ls -la app/arbiter.keystore | awk '{print $5}') bytes"
+          # 空文件说明 Secret 缺失或名字对不上，早点报出来，
+          # 否则会拖到 apksigner 那一步才报一句莫名其妙的失败。
+          if [ ! -s app/arbiter.keystore ]; then
+            echo "::error title=签名密钥为空::secrets.ARBITER_KEYSTORE 缺失或不是有效的 base64 keystore"
+            exit 1
+          fi
         env:
           ARBITER_KEYSTORE: ${{ secrets.ARBITER_KEYSTORE }}
       - name: Build debug
+        # 这两个环境变量名是 build.gradle.kts 里 signingConfigs 读的，
+        # 之前和上面注入的 ARBITER_KEYSTORE / ARBITER_PASSWORD 对不上，
+        # 那段配置实际上是死的。这里补上，让两边名字一致。
+        env:
+          ARBITER_KEYSTORE_PATH: app/arbiter.keystore
+          ARBITER_STORE_PASSWORD: ${{ secrets.ARBITER_PASSWORD }}
+          ARBITER_KEY_ALIAS: arbiter
         run: |
           set -o pipefail
           gradle assembleDebug --no-daemon 2>&1 | tail -80
