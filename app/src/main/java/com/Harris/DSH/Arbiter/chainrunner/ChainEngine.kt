@@ -267,12 +267,40 @@ object ChainEngine {
         return "chains/$assetDir/${chain.platform}/${cfg.koAssetName}"
     }
 
-    /** 读取偏移表文本（走 env 传给 SO，不落盘）。 */
+    /** 链资产目录 `chains/<编号>/<平台>`，与 [prepareKo] 用的是同一套拼法。 */
+    private fun chainAssetDir(cfg: Config): String? {
+        val chain = ChainCatalog.find(cfg.chainId) ?: return null
+        val dir = com.Harris.DSH.Arbiter.CVE_CHAIN_DIR[chain.cve] ?: return null
+        return "chains/$dir/${chain.platform}"
+    }
+
+    /**
+     * 读取偏移表文本（走 env 传给 SO，不落盘）。
+     *
+     * ⚠️ 回落顺序里**必须先找链目录**。表实际放在
+     * `assets/chains/<编号>/<平台>/` 下，不在 assets 根目录；
+     * 以前直接从根目录打开，找不到就抛 FileNotFoundException。
+     * 平时由 [KernelTableStore] 喂 offsetsText 所以没暴露，一旦没喂就会炸。
+     */
     fun readOffsets(ctx: Context, cfg: Config): String {
-        // 优先用调用方按内核精确挑出来的那份；
-        // 只有没喂的时候才回落到 assets 里的固定基线表
         cfg.offsetsText?.let { return it }
-        return ctx.assets.open(cfg.offsetsAssetName).bufferedReader().use { it.readText() }
+
+        val candidates = buildList {
+            if ('/' in cfg.offsetsAssetName) add(cfg.offsetsAssetName)      // 显式路径
+            chainAssetDir(cfg)?.let { add("$it/${cfg.offsetsAssetName}") }  // 链目录（真实位置）
+            add(cfg.offsetsAssetName)                                       // assets 根（历史位置）
+        }.distinct()
+
+        for (path in candidates) {
+            val text = runCatching {
+                ctx.assets.open(path).bufferedReader().use { it.readText() }
+            }.getOrNull()
+            if (!text.isNullOrBlank()) return text
+        }
+        error(
+            "偏移表 ${cfg.offsetsAssetName} 找不到，已试过：\n" +
+                candidates.joinToString("\n") { "  - $it" }
+        )
     }
 
     /**

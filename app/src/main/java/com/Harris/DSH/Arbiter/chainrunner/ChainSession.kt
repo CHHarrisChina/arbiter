@@ -49,7 +49,14 @@ object ChainSession {
     /** 链路各阶段判据。 */
     private const val MARK_SLIDE = "BOOTID_WRITE_PASS"
     private const val MARK_BRIDGE = "MISC_BRIDGE_RW_PASS"
-    private const val MARK_KO_OK = "KSU_LOAD_PASS"
+    /**
+     * KO 加载成功。
+     *
+     * 不能用 `KSU_LOAD_PASS`：App 层无条件设 `ARB_SKIP_KO=1`，
+     * SO 只会打印 `KSU_LOAD_SKIP`，那条分支永远走不到。
+     * 现在的真实信号来自 libarbkold 的 `KO_LOAD_PASS`。
+     */
+    private const val MARK_KO_OK = "KO_LOAD_PASS
 
     /**
      * 部署 SO 到 /data/local/tmp。

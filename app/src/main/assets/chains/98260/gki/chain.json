@@ -38,7 +38,7 @@
       "ROOT_CHILD_HOLD_PASS"
     ],
     "koSuccess": [
-      "KSU_LOAD_PASS"
+      "KO_LOAD_PASS"
     ],
     "koLoaded": "kernelsu",
     "fail": [

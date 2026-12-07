@@ -1542,6 +1542,11 @@ fun AppRoot(
                                     // execFast 新开一次交易拿不到干净输出，会误判成「未加载」。
                                     val arbvMod = java.util.concurrent.atomic.AtomicInteger(-1)
                                     val awaitingArbv = java.util.concurrent.atomic.AtomicBoolean(false)
+                                    // 加载前的 /proc/modules 行数（基线）。-2 表示还没拿到。
+                                    // 判「加载成功」不看模块叫什么名字 —— 各家管理器命名不统一
+                                    // （MapleSU 是 maplesu_ultra_bridge），按名字匹配必然漏判。
+                                    val arbvBase = java.util.concurrent.atomic.AtomicInteger(-2)
+                                    val awaitingArbb = java.util.concurrent.atomic.AtomicBoolean(false)
                                     /**
                                      * 静态路线：libarbkold 自己报的成功信号。
                                      *
@@ -1607,6 +1612,16 @@ fun AppRoot(
                                                 if (n != null) {
                                                     arbvMod.set(n)
                                                     awaitingArbv.set(false)
+                                                }
+                                            }
+                                            // 解析基线模块数（---ARBB--- 之后一行）
+                                            if (line.contains("---ARBB---")) {
+                                                awaitingArbb.set(true)
+                                            } else if (awaitingArbb.get()) {
+                                                val b = line.trim().toIntOrNull()
+                                                if (b != null) {
+                                                    arbvBase.set(b)
+                                                    awaitingArbb.set(false)
                                                 }
                                             }
                                             // 静态路线：libarbkold 自报的成功信号。
@@ -1796,6 +1811,13 @@ fun AppRoot(
                                                         // stdin 暂无读者。等它真正变成 sh 再喂命令。
                                                         scope.launch {
                                                             kotlinx.coroutines.delay(1500)
+                                                            // 下发前先记一次模块总数：之后只看「有没有变多」，
+                                                            // 与模块叫什么名字无关。
+                                                            ExploitRunner.writeRaw(
+                                                                "echo '---ARBB---'; " +
+                                                                    "grep -c '' /proc/modules 2>/dev/null || true"
+                                                            )
+                                                            kotlinx.coroutines.delay(600)
                                                             kl.commands(env).forEach { c ->
                                                                 ExploitRunner.writeRaw(c)
                                                                 kotlinx.coroutines.delay(300)
@@ -1814,13 +1836,19 @@ fun AppRoot(
                                                             for (i in 1..10) {
                                                                 ExploitRunner.writeRaw(
                                                                     "echo '---ARBV---'; " +
-                                                                        "grep -cE 'kernelsu|kpm|ksu' " +
-                                                                        "/proc/modules 2>/dev/null || true"
+                                                                        "grep -c '' /proc/modules 2>/dev/null || true"
                                                                 )
                                                                 kotlinx.coroutines.delay(2000)
                                                                 val n = arbvMod.get()
-                                                                if (n > 0) { koOk = true; break }
-                                                                logWrite("  验证 $i/10：模块数=${if (n < 0) "未回" else n}")
+                                                                val base = arbvBase.get()
+                                                                // 比基线多出任何一条就算加载成功。
+                                                                // 不再按模块名匹配：MapleSU 的模块叫
+                                                                // maplesu_ultra_bridge，老正则永远匹配不上。
+                                                                if (base >= 0 && n > base) { koOk = true; break }
+                                                                logWrite(
+                                                                    "  验证 $i/10：模块数=${if (n < 0) "未回" else n}" +
+                                                                        " 基线=${if (base < 0) "未回" else base}"
+                                                                )
                                                             }
                                                             // 兜底：root shell 没报上来时，再用独立通道试一次
                                                             if (!koOk) {
