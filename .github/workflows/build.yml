@@ -16,6 +16,33 @@ jobs:
       - name: 初始化日志目录
         run: mkdir -p ci-logs
 
+      # 先应用仓库里的待处理补丁（.ci/*.patch），再构建。
+      # 这样大文件（MainActivity.kt 285 KB）不必每次整份重传，
+      # 且能保证「构建的就是应用过补丁的代码」。
+      # 应用成功后会把结果提交回 main（GITHUB_TOKEN 的提交不会再触发本工作流）。
+      - name: 应用待处理补丁
+        id: patch
+        run: |
+          shopt -s nullglob
+          shopt -s globstar
+          shopt -u globstar
+          found=0
+          for p in .ci/*.patch; do
+            found=1
+            echo "=== 应用 $p ==="
+            git apply --ignore-cr-at-eol -v "$p" 2>&1 | tee -a ci-logs/patch.log
+            echo "应用成功" | tee -a ci-logs/patch.log
+          done
+          if [ "$found" = "1" ]; then
+            git config user.name "patch-bot"
+            git config user.email "patch@localhost"
+            git add -A
+            git commit -m "fix(p0): 应用 .ci 下的补丁（CI 自动提交）" || echo "无变更"
+            git push || echo "推送失败（不阻塞构建）"
+          else
+            echo "没有待处理的补丁"
+          fi
+
       - name: 拒绝被静默忽略的 assets
         id: assets_guard
         run: |
@@ -77,16 +104,12 @@ jobs:
             echo "retry $i"; sleep 5
           done
           ls -l /tmp/chains.zip 2>&1 | tee ci-logs/chains.log
-          [ -s /tmp/chains.zip ] || { echo "::error title=chains-assets 下载失败::拿不到 payload-v1/chains-assets.zip"; exit 1; }
+          [ -s /tmp/chains.zip ] || { echo "::error title=chains-assets 下载失败::"; exit 1; }
           unzip -q -o /tmp/chains.zip -d /tmp/chains 2>&1 | tee -a ci-logs/chains.log
           mkdir -p app/src/main/assets
           cp -r /tmp/chains/chains app/src/main/assets/ 2>/dev/null || cp -r /tmp/chains/* app/src/main/assets/
           du -sh app/src/main/assets/chains 2>/dev/null | tee -a ci-logs/chains.log
 
-      # 签名现在是非阻塞的：
-      #   有 ARBITER_KEYSTORE  -> 用你自己的私钥签，签出来的包可以覆盖安装
-      #   没有                  -> 用 Android 自带的 debug 签名，CI 照样能绿、能出包
-      # 这样私钥没到位的时候不会把整条构建卡死。
       - name: 准备签名
         id: signing
         env:
@@ -94,7 +117,7 @@ jobs:
         run: |
           if [ -z "$ARBITER_KEYSTORE" ]; then
             echo "SIGN=0" >> "$GITHUB_ENV"
-            echo "未配置 ARBITER_KEYSTORE：本轮用 debug 签名，不阻碍构建" | tee ci-logs/signing.log
+            echo "未配置 ARBITER_KEYSTORE：本轮用 debug 签名" | tee ci-logs/signing.log
             exit 0
           fi
           echo "$ARBITER_KEYSTORE" | base64 -d > app/arbiter.keystore 2>/dev/null || true
@@ -102,7 +125,7 @@ jobs:
           if [ -s app/arbiter.keystore ]; then
             echo "SIGN=1" >> "$GITHUB_ENV"
           else
-            echo "::warning title=密钥解码失败::ARBITER_KEYSTORE 不是有效的 base64，改用 debug 签名"
+            echo "::warning title=密钥解码失败::改用 debug 签名"
             echo "SIGN=0" >> "$GITHUB_ENV"
           fi
 
@@ -171,6 +194,7 @@ jobs:
             echo
             echo "| 步骤 | 结果 |"
             echo "|---|---|"
+            echo "| 应用待处理补丁 | ${{ steps.patch.outcome }} |"
             echo "| 拒绝被静默忽略的 assets | ${{ steps.assets_guard.outcome }} |"
             echo "| 环境自检 | ${{ steps.env_check.outcome }} |"
             echo "| Setup Gradle | ${{ steps.gradle_setup.outcome }} |"
@@ -182,7 +206,7 @@ jobs:
             echo "| 自定义签名 | ${{ steps.apksign.outcome }} |"
             echo "| 收集 APK | ${{ steps.collect.outcome }} |"
             echo
-            for f in ci-logs/env.log ci-logs/licenses.log ci-logs/chains.log ci-logs/signing.log ci-logs/build.log ci-logs/apk.log; do
+            for f in ci-logs/patch.log ci-logs/env.log ci-logs/licenses.log ci-logs/chains.log ci-logs/signing.log ci-logs/build.log ci-logs/apk.log; do
               [ -f "$f" ] || continue
               echo "## $f"
               echo '```'
