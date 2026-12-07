@@ -1,0 +1,36 @@
+name: 一次性写入 LICENSE
+# 这个工作流只做一件事：把 AGPL-3.0 全文取下来提交成一个提交。
+# 目的是避免把 34 KB 的法律文本经过对话传递。
+# LICENSE 落地后可删除本文件。
+
+on:
+  push:
+    paths:
+      - '.github/workflows/add-license.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  add-license:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 取 AGPL-3.0 全文（SPDX 镜像）
+        run: |
+          curl -sSL --fail --retry 3 \
+            https://raw.githubusercontent.com/spdx/license-list-data/main/text/AGPL-3.0-only.txt \
+            -o LICENSE
+          echo "LICENSE 字节数: $(wc -c < LICENSE)"
+          head -3 LICENSE
+          [ "$(wc -c < LICENSE)" -gt 30000 ] || { echo "::error title=LICENSE 下载不完整::"; exit 1; }
+      - name: 提交
+        run: |
+          git config user.name "license-bot"
+          git config user.email "license@localhost"
+          if [ -f LICENSE ]; then
+            git add LICENSE
+            git commit -m "docs(license): 添加 AGPL-3.0 全文" || echo "无变更"
+            git push || echo "推送失败或无需推送"
+          fi

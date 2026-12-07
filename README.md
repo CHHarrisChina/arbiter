@@ -1,2 +1,76 @@
-# exploit-ui
-淡漠临时root UI 重构（Compose 全新 UI + 逻辑复用）
+# Arbiter
+
+Android 临时提权工具：用公开的 CVE 链把一台未修复的设备提到 root，再把标准的内核模块（KO）注入，交给已安装的 root 管理器接管。
+
+> 仅用于你自己拥有的设备。提权链基于内核 UAF，**失败会造成内核 panic**，使用前请读完本文末尾的告警。
+
+## 它做什么
+
+```
+检测设备  →  选链（罗盘）  →  跑 SO 提权  →  拿到 root + permissive
+                                              ↓
+                              动态：管理器自带 ksud late-load
+                              静态：内置标准 KO，由 libarbkold 填符号后 finit_module
+                                              ↓
+                                       管理器接管，root 持久化
+```
+
+两条激活路线：
+
+| 路线 | 需要 | KO 来源 |
+|---|---|---|
+| **动态 · late-load** | 已装管理器 + 其自带 ksud | 管理器自己的 |
+| **静态 · 标准 KO** | 本机偏移表 | 随包携带的 8 家 × 8 档 KO |
+
+> XEC / Ultra 只能走静态：它的 ksud 期望 KO 已在指定目录，late-load 无法投放。
+
+## 结构
+
+```
+app/src/main/java/com/Harris/DSH/Arbiter/
+  chainrunner/   提权链：执行、会话、阶段判据、KO 路线、偏移表
+  manager/       管理器识别、ksud 探测、静态支持清单
+  kallsyms/      内核符号表解析
+  shell/         终端通道抽象（Stellar / Shevery / Shizuku / su）
+  ui/            界面与弹窗
+native/          提权链主程序与 KO 加载器（C，静态编译）
+assets/          偏移表、标准 KO、链数据
+```
+
+## 构建
+
+需要 **JDK 21**、Android SDK（compileSdk 37）、**NDK 29**。
+
+```sh
+gradle assembleDebug
+```
+
+原生部分（产物为 `app/src/main/jniLibs/arm64-v8a/` 下的两个 `.so`）：
+
+```sh
+CC=<NDK>/toolchains/llvm/prebuilt/<host>/bin/aarch64-linux-android33-clang
+cd native
+$CC -O2 -static -I. exploit-app.c -o ../app/src/main/jniLibs/arm64-v8a/libchain.so
+$CC -O2 -static       arbkold.c   -o ../app/src/main/jniLibs/arm64-v8a/libarbkold.so
+```
+
+⚠️ **不加 `-lpthread`**（Android 的 pthread 在 libc 里）、**必须 `-static`**、**固定 `-O2`**。
+
+## 测试尾律
+
+1. 设备 `uptime ≥ 420s`（建议 600s），刚重启失败率 >95%
+2. **每次运行后必须重启**，无论成败
+3. panic 重启后要**再手动重启一次**，然后等满 600s
+4. **禁止自动重试脚本**，反复触发 UAF 会损伤内存
+5. 取消提权后必须重启，否则系统会异常
+6. 刚重启处于 Direct Boot，安装 APK 会失败 —— 先解锁
+
+## 许可
+
+本项目原创代码：**AGPL-3.0-or-later**（见 [LICENSE](LICENSE)）。
+上游组件各自许可，逐项列出在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，
+逐目录矩阵见 [LICENSE-MATRIX.md](LICENSE-MATRIX.md)。
+
+本项目基于 [tiann/KernelSU](https://github.com/tiann/KernelSU) 生态开发，
+提权链改编自 [ChaYeWuu](https://github.com/ChaYeWuu) 的公开 PoC（Apache-2.0）。
+上游署名与版权声明均予保留。
