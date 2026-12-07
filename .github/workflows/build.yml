@@ -16,26 +16,26 @@ jobs:
       - name: 初始化日志目录
         run: mkdir -p ci-logs
 
-      # 用脚本而不是 .patch：runner 上的 git 不支持 --ignore-cr-at-eol，
-      # 而仓库里 MainActivity.kt / chain.json 是 CRLF、其余是 LF。
-      # 脚本按原换行符改写，并带锚点断言，改错地方会直接失败。
+      # 依次运行 .ci/apply_*.py（文件名排序）。
+      # 每个脚本都是幂等的：已应用则跳过；锚点对不上则报错退出。
       - name: 应用待处理修复
         id: patch
         run: |
           set -euo pipefail
-          if [ -f .ci/apply_p0.py ]; then
-            python3 .ci/apply_p0.py 2>&1 | tee ci-logs/patch.log
-          else
-            echo "没有待处理的修复脚本" | tee ci-logs/patch.log
-          fi
+          touch ci-logs/patch.log
+          shopt -s nullglob
+          for s in .ci/apply_*.py; do
+            echo "=== $s ===" | tee -a ci-logs/patch.log
+            python3 "$s" 2>&1 | tee -a ci-logs/patch.log
+          done
           if ! git diff --quiet; then
             git config user.name "patch-bot"
             git config user.email "patch@localhost"
             git add -A
-            git commit -m "fix(p0): 应用 .ci/apply_p0.py（CI 自动提交）"
+            git commit -m "fix: 应用 .ci/apply_*.py（CI 自动提交）"
             git push || echo "推送失败（不阻塞构建）"
           else
-            echo "工作区无改动"
+            echo "工作区无改动" | tee -a ci-logs/patch.log
           fi
 
       - name: 拒绝被静默忽略的 assets
@@ -90,20 +90,10 @@ jobs:
           fi
           tail -5 ci-logs/licenses.log
 
-      - name: Download chains assets
-        id: chains
-        run: |
-          for i in 1 2 3; do
-            curl -L --retry 3 --max-time 1800 -o /tmp/chains.zip \
-              "https://github.com/CHHarrisChina/exploit-ui/releases/download/payload-v1/chains-assets.zip" && break
-            echo "retry $i"; sleep 5
-          done
-          ls -l /tmp/chains.zip 2>&1 | tee ci-logs/chains.log
-          [ -s /tmp/chains.zip ] || { echo "::error title=chains-assets 下载失败::"; exit 1; }
-          unzip -q -o /tmp/chains.zip -d /tmp/chains 2>&1 | tee -a ci-logs/chains.log
-          mkdir -p app/src/main/assets
-          cp -r /tmp/chains/chains app/src/main/assets/ 2>/dev/null || cp -r /tmp/chains/* app/src/main/assets/
-          du -sh app/src/main/assets/chains 2>/dev/null | tee -a ci-logs/chains.log
+      # 不再下载 222 MB 的 chains-assets.zip：
+      # 仓库里 assets/chains/98260/gki/ 已含 chain.json + 3 张偏移表 + ko-symbols，
+      # 那是 98260 实际需要的全部数据。把外部 502 MB 打包进来只会把 APK
+      # 从 93.5 MB 撑到 332 MB，且引入与本地构建不一致的变量。
 
       - name: 准备签名
         id: signing
@@ -163,6 +153,7 @@ jobs:
             echo "签名：Android debug 签名（未配置私钥）" | tee ci-logs/apk.log
           fi
           ls -l out/arbiter.apk | tee -a ci-logs/apk.log
+          du -h out/arbiter.apk | tee -a ci-logs/apk.log
           sha256sum out/arbiter.apk | tee -a ci-logs/apk.log
 
       - uses: actions/upload-artifact@v4
@@ -195,17 +186,16 @@ jobs:
             echo "| Setup Gradle | ${{ steps.gradle_setup.outcome }} |"
             echo "| 验证 Gradle 可用 | ${{ steps.gradle_check.outcome }} |"
             echo "| Accept licenses | ${{ steps.licenses.outcome }} |"
-            echo "| Download chains assets | ${{ steps.chains.outcome }} |"
             echo "| 准备签名 | ${{ steps.signing.outcome }} |"
             echo "| Build debug | ${{ steps.build.outcome }} |"
             echo "| 自定义签名 | ${{ steps.apksign.outcome }} |"
             echo "| 收集 APK | ${{ steps.collect.outcome }} |"
             echo
-            for f in ci-logs/patch.log ci-logs/env.log ci-logs/licenses.log ci-logs/chains.log ci-logs/signing.log ci-logs/build.log ci-logs/apk.log; do
+            for f in ci-logs/patch.log ci-logs/env.log ci-logs/licenses.log ci-logs/signing.log ci-logs/build.log ci-logs/apk.log; do
               [ -f "$f" ] || continue
               echo "## $f"
               echo '```'
-              tail -150 "$f"
+              tail -120 "$f"
               echo '```'
               echo
             done
