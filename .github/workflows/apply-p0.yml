@@ -1,0 +1,63 @@
+name: 应用 P0 补丁
+
+# 为什么用这种方式：
+#   MainActivity.kt 有 285 KB / 5,869 行，整份重推成本很高且容易出错。
+#   这里改为提交一个 10 KB 的补丁，由 CI 应用并提交
+#   （git apply --ignore-cr-at-eol 兼容仓库里的 CRLF 文件）。
+#   应用完成后本工作流和补丁文件都可以删。
+
+on:
+  push:
+    paths:
+      - '.ci/fixes-p0.patch'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 试应用补丁
+        id: check
+        run: |
+          git apply --ignore-cr-at-eol --check -v .ci/fixes-p0.patch
+          echo "补丁可以干净应用"
+
+      - name: 应用并提交
+        id: commit
+        run: |
+          git apply --ignore-cr-at-eol .ci/fixes-p0.patch
+          echo '--- 改动文件 ---'
+          git status --short
+          git config user.name "patch-bot"
+          git config user.email "patch@localhost"
+          git add -A
+          git commit -m "fix(p0): 动态判定改模块数增量、偏移表回落路径、KO 判据字符串"
+          git push
+
+      - name: 失败时把原因推回 ci-logs 分支
+        if: failure()
+        continue-on-error: true
+        run: |
+          mkdir -p .ci
+          {
+            echo "# P0 补丁应用失败"
+            echo
+            echo "提交: $GITHUB_SHA"
+            echo "check 结果: ${{ steps.check.outcome }}"
+            echo "commit 结果: ${{ steps.commit.outcome }}"
+            echo
+            echo '```'
+            git apply --ignore-cr-at-eol --check -v .ci/fixes-p0.patch 2>&1 | tail -60 || true
+            echo '```'
+          } > .ci/patch-failed.md
+          git config user.name "patch-bot"
+          git config user.email "patch@localhost"
+          git checkout -B ci-logs
+          git add -f .ci/patch-failed.md
+          git commit -m "ci: P0 补丁应用失败记录" || echo "无变更"
+          git push -f origin ci-logs
