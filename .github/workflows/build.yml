@@ -16,31 +16,26 @@ jobs:
       - name: 初始化日志目录
         run: mkdir -p ci-logs
 
-      # 先应用仓库里的待处理补丁（.ci/*.patch），再构建。
-      # 这样大文件（MainActivity.kt 285 KB）不必每次整份重传，
-      # 且能保证「构建的就是应用过补丁的代码」。
-      # 应用成功后会把结果提交回 main（GITHUB_TOKEN 的提交不会再触发本工作流）。
-      - name: 应用待处理补丁
+      # 用脚本而不是 .patch：runner 上的 git 不支持 --ignore-cr-at-eol，
+      # 而仓库里 MainActivity.kt / chain.json 是 CRLF、其余是 LF。
+      # 脚本按原换行符改写，并带锚点断言，改错地方会直接失败。
+      - name: 应用待处理修复
         id: patch
         run: |
-          shopt -s nullglob
-          shopt -s globstar
-          shopt -u globstar
-          found=0
-          for p in .ci/*.patch; do
-            found=1
-            echo "=== 应用 $p ==="
-            git apply --ignore-cr-at-eol -v "$p" 2>&1 | tee -a ci-logs/patch.log
-            echo "应用成功" | tee -a ci-logs/patch.log
-          done
-          if [ "$found" = "1" ]; then
+          set -euo pipefail
+          if [ -f .ci/apply_p0.py ]; then
+            python3 .ci/apply_p0.py 2>&1 | tee ci-logs/patch.log
+          else
+            echo "没有待处理的修复脚本" | tee ci-logs/patch.log
+          fi
+          if ! git diff --quiet; then
             git config user.name "patch-bot"
             git config user.email "patch@localhost"
             git add -A
-            git commit -m "fix(p0): 应用 .ci 下的补丁（CI 自动提交）" || echo "无变更"
+            git commit -m "fix(p0): 应用 .ci/apply_p0.py（CI 自动提交）"
             git push || echo "推送失败（不阻塞构建）"
           else
-            echo "没有待处理的补丁"
+            echo "工作区无改动"
           fi
 
       - name: 拒绝被静默忽略的 assets
@@ -194,7 +189,7 @@ jobs:
             echo
             echo "| 步骤 | 结果 |"
             echo "|---|---|"
-            echo "| 应用待处理补丁 | ${{ steps.patch.outcome }} |"
+            echo "| 应用待处理修复 | ${{ steps.patch.outcome }} |"
             echo "| 拒绝被静默忽略的 assets | ${{ steps.assets_guard.outcome }} |"
             echo "| 环境自检 | ${{ steps.env_check.outcome }} |"
             echo "| Setup Gradle | ${{ steps.gradle_setup.outcome }} |"
