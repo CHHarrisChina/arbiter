@@ -56,7 +56,7 @@ object ChainSession {
      * SO 只会打印 `KSU_LOAD_SKIP`，那条分支永远走不到。
      * 现在的真实信号来自 libarbkold 的 `KO_LOAD_PASS`。
      */
-    private const val MARK_KO_OK = "KO_LOAD_PASS
+    private const val MARK_KO_OK = "KO_LOAD_PASS"
 
     /**
      * 部署 SO 到 /data/local/tmp。
