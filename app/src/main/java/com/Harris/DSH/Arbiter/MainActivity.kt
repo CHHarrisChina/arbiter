@@ -1097,6 +1097,9 @@ fun AppRoot(
                         val doSelect: (CveMeta) -> Unit = select@ { meta ->
                                 showChainPicker = false
                                 selectedChain = meta
+                                // 特殊链只支持静态：选中即强制切过去。
+                                // 它的 KO 是该链专属的魔改版，late-load 投不进去。
+                                if (meta.id.startsWith("dedicated:")) execDynamic = false
 
                                 if (!executeMode) {
                                     // ── 第一阶段：前置检查。不启动 SO，不碰内核状态 ──
@@ -2128,7 +2131,10 @@ fun AppRoot(
                     badge = "推荐",
                     desc = "调用管理器自带的 ksud 加载官方 KO。不需要偏移表，换机型零适配成本。",
                     selected = execDynamic,
-                ) { execDynamic = true }
+                ) {
+                    // 特殊链只支持静态，点「动态」不生效
+                    if (selectedChain?.id?.startsWith("dedicated:") != true) execDynamic = true
+                }
 
                 Spacer(Modifier.height(10.dp))
 

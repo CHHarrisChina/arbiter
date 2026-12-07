@@ -207,6 +207,17 @@ object ChainEngine {
         val chain = ChainCatalog.find(cfg.chainId)
         val isGeneric = chain == null || chain.scope == ChainCatalog.Scope.Generic
 
+        // 特殊链（玄戒 O1 / 海思麒麟这类自研 SoC）只支持静态：
+        // 它们的 KO 是该链专属的魔改版，late-load 只能触发加载、
+        // 没法把文件投放到管理器期望的位置。
+        // 界面已强制切静态，这里再拦一道，防止状态不同步绕过去。
+        if (!isGeneric && cfg.dynamic) {
+            error(
+                "特殊链（${cfg.chainId}）只支持静态加载：需要专属 KO，" +
+                    "late-load 无法投放，请改选「静态」"
+            )
+        }
+
         // ── 通用链：**只允许标准 KO**，绝不允许任何魔改版本 ──
         //
         // 标准 KO 是「管理器 × KMI」两个维度的产物，与链无关：
