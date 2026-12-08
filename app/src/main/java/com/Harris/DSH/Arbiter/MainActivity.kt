@@ -4518,8 +4518,12 @@ fun TerminalTab(
             val reason = TerminalModes.unavailableReason(mode, rootGranted)
             val channelInfo = if (mode == TerminalMode.AdbShell) {
                 val p = com.Harris.DSH.Arbiter.shell.ShellRouter.probe()
-                if (p.available.isNotEmpty()) "通道：" + p.available.joinToString(" / ")
-                else p.unavailable.joinToString("；") { "${it.first} ${it.second}" }
+                // 能用的列前面，不可用的带原因列后面。
+                // 以前只要有一家能用就不显示别家的原因，排查时看不到卡在哪。
+                val okPart =
+                    if (p.available.isNotEmpty()) "通道：" + p.available.joinToString(" / ") else ""
+                val badPart = p.unavailable.joinToString("；") { "${it.first} ${it.second}" }
+                listOf(okPart, badPart).filter { it.isNotBlank() }.joinToString("　｜　")
             } else ""
             Box(
                 Modifier.size(6.dp).clip(RoundedCornerShape(3.dp))
