@@ -32,7 +32,8 @@ android {
     defaultConfig {
         applicationId = "com.Harris.DSH.Arbiter"
         minSdk = 33
-        targetSdk = 35
+        // 与 compileSdk 对齐；MT 等工具显示的「支持最高安卓 X」看的就是这个值。
+        targetSdk = 37
         versionCode = 1
         versionName = "0.1"
     }
