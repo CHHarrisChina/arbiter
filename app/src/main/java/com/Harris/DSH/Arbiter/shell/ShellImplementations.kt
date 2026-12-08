@@ -54,8 +54,13 @@ object SheveryShell : PrivilegedShell {
     override val label = "Shevery"
 
     override fun isAvailable(): Boolean = runCatching {
-        com.hamondev.shevery.api.SheveryPrivilege.pingBinder() &&
-            com.hamondev.shevery.api.SheveryPrivilege.isGranted()
+        if (!com.hamondev.shevery.api.SheveryPrivilege.pingBinder()) return false
+        // 区分两件事：
+        //   isGranted() 返回 false  → 确实未授权，尊重它；
+        //   isGranted() 抛异常      → 多半是 15.x 改了/删了这个方法，
+        //                            不能因此把整家筛掉，交给 open() 去验证。
+        runCatching { com.hamondev.shevery.api.SheveryPrivilege.isGranted() }
+            .getOrDefault(true)
     }.getOrDefault(false)
 
     override fun open(cmd: List<String>): PrivilegedShell.Handle? = runCatching {
