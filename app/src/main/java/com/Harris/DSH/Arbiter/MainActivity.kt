@@ -433,6 +433,11 @@ class MainActivity : ComponentActivity() {
         // 初始化 Shizuku 执行器（懒绑定需要 applicationContext）
         // 初始 Shizuku 执行器（懒绑定需要 applicationContext）
         runCatching { ShizukuExecutor.init(this) }
+        // Shevery 的一次性执行器也需要 applicationContext：
+        // 它靠 connectFast(ctx) 建立连接，没有 ctx 就直接调 execFast，
+        // 结果是「binder 在线、已授权，但返回空」——
+        // 探测永远失败，于是终端明明想用 Shevery，却回落到 Shizuku。
+        runCatching { SheveryShellExecutor.init(this) }
         // 把 assets 里的通用 KO 一次性铺到私有沙盒（按 管理器 × KMI 分区）。
         // 必须在启动时做：用户打开「静态支持」列表就该看到沙盒里真实躺着哪些档，
         // 而不是等选了管理器、走到 prepareKo 才铺。
