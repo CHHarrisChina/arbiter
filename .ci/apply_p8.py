@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
-"""P8：把原生构建接进 CI，并修 finit_module 的 modversions 开关（幂等）。
+"""P8：把原生构建接进 CI（幂等）。
 
-三件事：
+本脚本只做两件事，arbkold.c 的修改已交给 apply_p9.py
+（那个用正则，不依赖排版）：
+
   1) 生成 native/ksu_symbols.inc
-     这份表就是 assets/chains/98260/gki/ko-symbols-6.12.69.conf 的 C 版本（250 条，
-     符号名与地址逐一比对过，完全一致）。生成而不是入库，避免两份真相。
-     必须按符号名排序 —— exploit-app.c 对这张表做二分查找。
+     它就是 assets/chains/98260/gki/ko-symbols-6.12.69.conf 的 C 版本
+     （250 条，符号名与地址逐一比对过，完全一致）。
+     必须按符号名字节序排序 —— exploit-app.c 对这张表做二分查找。
 
-  2) arbkold.c：finit_module 的 flags 补上 IGNORE_MODVERSIONS
-     现在只跳了 vermagic，__versions 的 CRC 校验仍然执行，
-     跨小版本会卡在 “disagrees about version of symbol module_layout”。
-
-  3) build.yml：构建前用 NDK 把两个 .so 从源码编出来，覆盖 jniLibs。
-     设为 continue-on-error：编失败也不阻断出包（退回仓库里的旧 .so），
-     但结果会出现在 ci-logs 的诊断里。
+  2) build.yml：构建前用 NDK 把两个 .so 从源码编出来，覆盖 jniLibs。
 """
 
 import pathlib
@@ -22,7 +18,6 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONF = ROOT / "app/src/main/assets/chains/98260/gki/ko-symbols-6.12.69.conf"
 OUT_INC = ROOT / "native/ksu_symbols.inc"
-ARBKOLD = ROOT / "native/arbkold.c"
 BUILD = ROOT / ".github/workflows/build.yml"
 
 
@@ -56,7 +51,7 @@ def gen_inc():
     if not entries:
         print("::error::ko-symbols 表为空，无法生成 ksu_symbols.inc")
         sys.exit(1)
-    entries.sort(key=lambda x: x[0].encode())   # C strcmp 顺序 = 字节序，二分查找要求有序
+    entries.sort(key=lambda x: x[0].encode())
 
     lines = [
         "/* 本文件由 .ci/apply_p8.py 从",
@@ -76,22 +71,7 @@ def gen_inc():
     print("已生成 native/ksu_symbols.inc（%d 条）" % len(entries))
 
 
-# ---------- 2) arbkold flags ----------
-OLD_FLAG = """    result = (int)syscall(SYS_finit_module, fd, "",
-                          MODULE_INIT_IGNORE_VERMAGIC);
-    printf("KO_FINIT_MODULE result=%d errno=%d flags=IGNORE_VERMAGIC\n", result,"""
-
-NEW_FLAG = """    // 两个开关都要开：
-    //   IGNORE_VERMAGIC    — KO 编译时的 6.12.76 与设备 6.12.69 不同
-    //   IGNORE_MODVERSIONS — 否则 __versions 的 CRC 校验仍会执行，
-    //                        跨小版本会卡在 “disagrees about version of symbol module_layout”
-    // 安全性前提：GKI 承诺同一 KMI 内符号 ABI 与结构体布局稳定。
-    result = (int)syscall(SYS_finit_module, fd, "",
-                          MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC);
-    printf("KO_FINIT_MODULE result=%d errno=%d flags=IGNORE_MODVERSIONS|IGNORE_VERMAGIC\n", result,"""
-
-
-# ---------- 3) build.yml 插入原生构建 ----------
+# ---------- 2) build.yml 插入原生构建 ----------
 NATIVE_STEP = """      # 原生：从源码编译 libchain.so / libarbkold.so，覆盖 jniLibs 里手工编的旧产物。
       # 源码改了这里会自动重建，避免「二进制与源码脱节」。
       - name: 构建原生（NDK）
@@ -118,7 +98,7 @@ NATIVE_STEP = """      # 原生：从源码编译 libchain.so / libarbkold.so，
             else
               echo "NDK 编译器不存在，跳过原生构建"
             fi
-          } 2>&1 | tee ../ci-logs/native.log
+          } 2>&1 | tee ci-logs/native.log
 
 """
 
@@ -143,16 +123,5 @@ def patch_build_yml():
 
 
 gen_inc()
-
-t = ARBKOLD.read_text(encoding="utf-8")
-if "IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC" in t:
-    print("跳过 native/arbkold.c（已应用）")
-else:
-    if t.count(OLD_FLAG) != 1:
-        print("::error::arbkold.c 锚点不匹配")
-        sys.exit(1)
-    ARBKOLD.write_text(t.replace(OLD_FLAG, NEW_FLAG), encoding="utf-8")
-    print("已修改 native/arbkold.c")
-
 patch_build_yml()
 print("完成")
