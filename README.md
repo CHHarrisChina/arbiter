@@ -1,5 +1,7 @@
 # Arbiter
 
+[English](README.en.md) | **简体中文**
+
 Android 临时提权工具：用公开的 CVE 链把一台未修复的设备提到 root，再把标准的内核模块（KO）注入，交给已安装的 root 管理器接管。
 
 > 仅用于你自己拥有的设备。提权链基于内核 UAF，**失败会造成内核 panic**，使用前请读完本文末尾的告警。
@@ -23,6 +25,13 @@ Android 临时提权工具：用公开的 CVE 链把一台未修复的设备提�
 | **静态 · 标准 KO** | 本机偏移表 | 随包携带的 8 家 × 8 档 KO |
 
 > XEC / Ultra 只能走静态：它的 ksud 期望 KO 已在指定目录，late-load 无法投放。
+
+## 支持的设备
+
+- **通用链**：任意标准 Android 设备（高通 / 联发科），内核需为 GKI 且漏洞未修复
+- **特殊链**：自研 SoC（玄戒 O1、海思麒麟）—— 需要该链专属 KO，**仅支持静态**
+
+偏移表由本机 `boot.img` 解析生成，不需要预置机型表。
 
 ## 结构
 
@@ -56,7 +65,17 @@ $CC -O2 -static       arbkold.c   -o ../app/src/main/jniLibs/arm64-v8a/libarbkol
 
 ⚠️ **不加 `-lpthread`**（Android 的 pthread 在 libc 里）、**必须 `-static`**、**固定 `-O2`**。
 
-## 测试尾律
+`native/ksu_symbols.inc` 由 CI 从 `assets/chains/98260/gki/ko-symbols-6.12.69.conf` 生成，不入库。
+
+## 从镜像生成偏移表
+
+```sh
+python3 tools/gen-offsets-conf.py <boot.img> [输出.conf]
+```
+
+管线：`boot.img → LZ4 解压 → 内核 Image → kallsyms 解析 → .BTF 解析 → 完整表`。
+
+## 测试铁律
 
 1. 设备 `uptime ≥ 420s`（建议 600s），刚重启失败率 >95%
 2. **每次运行后必须重启**，无论成败
