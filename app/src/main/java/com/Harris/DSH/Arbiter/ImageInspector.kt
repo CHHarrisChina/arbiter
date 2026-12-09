@@ -128,7 +128,13 @@ object ImageInspector {
             // 合理性校验：太小的多半是 init_boot（无内核），太大的可能是读错了字段
             if (kernelSize <= 0 || kernelSize > 128 * 1024 * 1024) return@runCatching null
 
-            val dataOffset = if (headerVersion >= 3) headerSize.toLong() else pageSize.toLong()
+            // v3/v4：mkbootimg 会把 header 补齐到 4096 字节，内核从 4096 开始。
+            // 用 headerSize（通常 1584）会切到全零填充 —— 实测 boot-406.img 正是如此。
+            val dataOffset = if (headerVersion >= 3) {
+                4096L
+            } else {
+                pageSize.toLong().takeIf { it > 0 } ?: 2048L
+            }
             if (dataOffset <= 0 || dataOffset + kernelSize > file.length()) {
                 return@runCatching null
             }
@@ -136,7 +142,9 @@ object ImageInspector {
             val buf = ByteArray(kernelSize)
             raf.seek(dataOffset)
             raf.readFully(buf)
-            buf
+            // 内核段通常是 LZ4 压缩的。不解压的话，交给 KallsymsParser 的
+            // 是一堆压缩字节，它找不到 kallsyms 布局，解析必然失败。
+            Lz4.maybeDecompress(buf)
         }
     }.getOrNull()
 

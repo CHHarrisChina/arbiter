@@ -48,7 +48,7 @@ object OffsetTableFilter {
         "link_init_cred" to "init_cred",
         "link_selinux_blob_sizes" to "selinux_blob_sizes",
         "link_selinux_state" to "selinux_state",
-        "link_sdata" to "sdata",
+        "link_sdata" to "_sdata",   // 整机表里的符号名带下划线
     )
 
     /** 三个 slide 锚点是派生值，必须由 init_task 推算，不能直接查表。 */
