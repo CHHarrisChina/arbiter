@@ -2289,12 +2289,35 @@ fun AppRoot(
                                         ctx, model, release,
                                         java.io.File(tpl.path).readText(),
                                     )
+                                // 静态路线：KO 表也在这一步筛好，别拖到「开始提权」之后。
+                                // 这样两张表任何一张生成失败，都会在覆盖层里当场报出来，
+                                // 而不是等用户点了提权才发现。
+                                if (!execDynamic) {
+                                    val pkg = execManager
+                                    val kmi = localKmi
+                                    if (pkg != null && kmi != null) {
+                                        val ko = com.Harris.DSH.Arbiter.chainrunner.KoStore
+                                            .genericKo(ctx, pkg, kmi)
+                                        if (ko == null || !ko.exists()) {
+                                            error("管理器 $pkg 在 $kmi 档没有 KO")
+                                        }
+                                        val prep = com.Harris.DSH.Arbiter.chainrunner
+                                            .OffsetTableFilter.prepareKoOnly(ctx, model, release, ko)
+                                        if (prep.missing.isNotEmpty()) {
+                                            error(
+                                                "KO 表缺 ${prep.missing.size} 个符号：" +
+                                                    prep.missing.take(3).joinToString()
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                         tablePreparing = false
                         if (res.isSuccess) {
                             tableReady = true
-                            tablePrepMsg = "提权表已就绪"
+                            tablePrepMsg =
+                                if (execDynamic) "提权表已就绪" else "提权表 + KO 表已就绪"
                             showChainPicker = true
                         } else {
                             tablePrepMsg = "生成失败：${res.exceptionOrNull()?.message}"
