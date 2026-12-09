@@ -2,9 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Shizuku 闁哄鍟村鐑樼珶閻楀牊顫栭柨娑樻箯DB shell 闂侇偅宀告禍楣冩晬?-->
+    <!-- Shizuku：通过 UserService 拿到 shell 权限（uid 2000） -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
-    <!-- Shevery 闁告鍠撻弫?API 闁哄鍟村娲晬閸喐鐓€闁绘鐗婂鍫ユ⒔閹邦剚鍤掗柛姘Ф閳规牠姊绘潏鍓х濞?Shizuku 妤犵偠娉涢悺銊╂晬?-->
+    <!-- Shevery：14.x 起移除 API_V23，改为自有运行时权限；binder 仍走 Shizuku 兼容 provider -->
     <uses-permission android:name="com.hamondev.shevery.permission.PRIVILEGED_API" />
 
     <application android:label="Arbiter" android:icon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar">
@@ -14,7 +14,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- Stellar binder 闁规亽鍎遍崣鍡涙倷?-->
+
+        <!-- Stellar：binder 通道，自带真 PTY -->
         <provider
             android:name="roro.stellar.StellarProvider"
             android:authorities="${applicationId}.stellar"
@@ -27,7 +28,6 @@
             android:name="roro.stellar.permissions"
             android:value="stellar" />
 
-        <!-- Shizuku UserService闁挎稑鐗呮禍?shell 闂婎剦鍋傞崬銈夊箥瑜戦、鎴︽晬?-->
         <!-- Shizuku UserService：由 Shizuku 服务（shell 权限的另一个进程）拉起。
              必须 exported=true 才能被跨进程绑定；必须声明独立 process，
              否则 Shizuku 启动的是主进程实例，onBind 拿不到正确的 binder。 -->
@@ -37,7 +37,7 @@
             android:isolatedProcess="true"
             android:process=":user_service" />
 
-        <!-- Shizuku binder 闁规亽鍎遍崣鍡涙倷閻у摜绀剉13 API闁?-->
+        <!-- Shizuku binder 通道（API 13+） -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
@@ -46,19 +46,11 @@
             android:exported="true"
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
-        <!-- Shevery 闁告鍠撻弫?API binder 闁规亽鍎遍崣鍡涙倷閻у摜绀刢onnectFast / execFast闁挎稑顧€缁?
-             缂佸顭峰▍搴ｆ嫚?provider 闁炽儲鏌￠埀?閻庣懓鍟板▓?onCreate 濞村吋淇虹换娑㈠箳?Shevery 缂佺媴绱曢幃濠囧闯椤帞绀夐悶?MIUI 闁煎浜滈幆搴ㄥ礉?
-             闁瑰嚖闄勯崺鍛村触鎼粹€冲唨濠㈣泛绉归崳鍝ユ嫚閺囶亞绀夐梻鍐嚙椤絾绋夐懡銈呮疇缂佸顑呴閬嶆嚊閺夋垶鍎欓柛鏂诲妿娴煎棛浠?10 缂佸甯囬埀?
-             SheveryExecutor.hasPermission 闁活潿鍔嶅﹢浼村捶?checkSelfPermission闁挎稑濂旂粭澶嬬瑹濠靛﹦顩慨?provider闁?
-             缂佸顭峰▍搴ㄥ触?Shevery 闂侇偅宀告禍楣冩⒔瀹ュ洭鐛撻柨娑樻汞hizuku + Stellar 濞寸姴绉磋ぐ鏌ユ偨椤帞绀嗛柕?-->
-        <provider
-            android:name="com.hamondev.shevery.api.SheveryProvider"
-            android:authorities="${applicationId}.shevery"
-            android:multiprocess="false"
-            android:enabled="true"
-            android:exported="true"
-            tools:node="remove" />
+        <!-- 原先这里有一段 com.hamondev.shevery.api.SheveryProvider 的 tools:node="remove"。
+             构建时一直报 “tagged to remove other declarations but no other declaration present”，
+             说明合并后根本没有这个 provider，那段声明是空操作，已移除。 -->
     </application>
+
     <!-- Android 11+ 必须声明才能查询其他应用，否则 getPackageInfo 一律抛异常。
          提权检测依赖这里列出的包名。 -->
     <queries>
@@ -67,7 +59,7 @@
         <package android:name="com.sukisu.nova" />
         <package android:name="com.rifsxd.ksunext" />
         <package android:name="io.milksu.manager" />
-        <package android:name="com.xecpro.kernel" />
+        <package android:name="com.xepro.kernel" />
         <package android:name="com.sevenk.core" />
         <package android:name="com.topjohnwu.magisk" />
         <package android:name="me.bmax.apatch" />
