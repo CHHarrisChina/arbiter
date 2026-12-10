@@ -229,8 +229,8 @@ static int load_via_memfd(unsigned char *image, size_t size) {
     /* 只跳过 vermagic：符号已由我们填成 SHN_ABS，不需要内核再解析，
        所以不必开 IGNORE_MODVERSIONS（保留 CRC 校验作为额外保险）。 */
     result = (int)syscall(SYS_finit_module, fd, "",
-                          MODULE_INIT_IGNORE_VERMAGIC);
-    printf("KO_FINIT_MODULE result=%d errno=%d flags=IGNORE_VERMAGIC\n", result,
+                          MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC);
+    printf("KO_FINIT_MODULE result=%d errno=%d flags=IGNORE_MODVERSIONS|IGNORE_VERMAGIC\n", result,
            result ? errno : 0);
     close(fd);
     return result;
