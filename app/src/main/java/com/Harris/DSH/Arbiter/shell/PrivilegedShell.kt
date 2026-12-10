@@ -165,8 +165,8 @@ object ShellRouter {
     }
 
     private fun reason(s: PrivilegedShell): String = when (s) {
-        StellarShell -> "未安装 Stellar 或未授权"
-        SheveryShell -> "未安装 Shevery 或未授权"
+        StellarShell -> "Stellar 不可用：未安装、未授权，或服务已失效（可在 Stellar 内重启无线调试）"
+        SheveryShell -> "Shevery 不可用：未安装、未授权，或服务已失效（可在 Shevery 内重启无线调试）"
         ShizukuShell -> "未授权 Shizuku（或其兼容存根不支持 UserService）"
         else -> "不可用"
     }
