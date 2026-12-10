@@ -29,7 +29,13 @@ Two activation routes:
 
 ## Supported devices
 
-- **Generic chain**: any standard Android device (Qualcomm / MediaTek) on a GKI kernel where the CVE is still unfixed
+> **Current requirement: Android 12 or newer (GKI kernel 5.10+)**
+>
+> The floor comes from the root managers: the eight bundled manager KOs only cover
+> KMI tiers `android12-5.10` through `android17-6.18`.
+> **4.x kernels (non-GKI) are not supported yet**; support may be added later.
+
+- **Generic chain**: standard Android device (Qualcomm / MediaTek) on a GKI kernel where the CVE is still unfixed
 - **Dedicated chains**: in-house SoCs (XRING O1, HiSilicon Kirin) — need that chain's own KO, **static only**
 
 The offset table is generated from the device's own `boot.img`; no per-model table is shipped.
