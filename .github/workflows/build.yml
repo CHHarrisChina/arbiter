@@ -89,6 +89,7 @@ jobs:
             echo "CC=$CC"
             if [ -x "$CC" ]; then
               "$CC" --version | head -1
+              python3 tools/gen_ksu_symbols.py
               cd native
               "$CC" -O2 -static -I. exploit-app.c -o /tmp/libchain.so
               "$CC" -O2 -static arbkold.c -o /tmp/libarbkold.so
