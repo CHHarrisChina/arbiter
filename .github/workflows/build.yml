@@ -17,26 +17,6 @@ jobs:
         run: mkdir -p ci-logs
 
 
-      - name: 应用待处理修复
-        id: patch
-        run: |
-          set -euo pipefail
-          touch ci-logs/patch.log
-          shopt -s nullglob
-          for s in .ci/apply_*.py; do
-            echo "=== $s ===" | tee -a ci-logs/patch.log
-            python3 "$s" 2>&1 | tee -a ci-logs/patch.log
-          done
-          if ! git diff --quiet; then
-            git config user.name "patch-bot"
-            git config user.email "patch@localhost"
-            git add -A
-            git commit -m "fix: 应用 .ci/apply_*.py（CI 自动提交）"
-            git push || echo "推送失败（不阻塞构建）"
-          else
-            echo "工作区无改动" | tee -a ci-logs/patch.log
-          fi
-
       - name: 拒绝被静默忽略的 assets
         id: assets_guard
         run: |
@@ -93,6 +73,33 @@ jobs:
       # 仓库里 assets/chains/98260/gki/ 已含 chain.json + 3 张偏移表 + ko-symbols，
       # 那是 98260 实际需要的全部数据。把外部 502 MB 打包进来只会把 APK
       # 从 93.5 MB 撑到 332 MB，且引入与本地构建不一致的变量。
+
+      # 原生：从源码编译 libchain.so / libarbkold.so，覆盖 jniLibs 里的旧产物。
+      - name: 构建原生（NDK）
+        id: native
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          if [ ! -d "$NDK" ]; then
+            sdkmanager --install "ndk;29.0.14206865" >/dev/null 2>&1 || true
+          fi
+          CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang"
+          {
+            echo "CC=$CC"
+            if [ -x "$CC" ]; then
+              "$CC" --version | head -1
+              cd native
+              "$CC" -O2 -static -I. exploit-app.c -o /tmp/libchain.so
+              "$CC" -O2 -static arbkold.c -o /tmp/libarbkold.so
+              ls -l /tmp/libchain.so /tmp/libarbkold.so
+              cp /tmp/libchain.so "$OLDPWD/app/src/main/jniLibs/arm64-v8a/libchain.so"
+              cp /tmp/libarbkold.so "$OLDPWD/app/src/main/jniLibs/arm64-v8a/libarbkold.so"
+              echo "已用源码产物覆盖 jniLibs"
+            else
+              echo "NDK 编译器不存在，跳过原生构建"
+            fi
+          } 2>&1 | tee ci-logs/native.log
 
       - name: 准备签名
         id: signing
@@ -184,6 +191,7 @@ jobs:
             echo "| Setup Gradle | ${{ steps.gradle_setup.outcome }} |"
             echo "| 验证 Gradle 可用 | ${{ steps.gradle_check.outcome }} |"
             echo "| Accept licenses | ${{ steps.licenses.outcome }} |"
+            echo "| 构建原生 | ${{ steps.native.outcome }} |"
             echo "| 准备签名 | ${{ steps.signing.outcome }} |"
             echo "| Build debug | ${{ steps.build.outcome }} |"
             echo "| 自定义签名 | ${{ steps.apksign.outcome }} |"
