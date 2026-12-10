@@ -16,8 +16,7 @@ jobs:
       - name: 初始化日志目录
         run: mkdir -p ci-logs
 
-      # 依次运行 .ci/apply_*.py（文件名排序）。
-      # 每个脚本都是幂等的：已应用则跳过；锚点对不上则报错退出。
+
       - name: 应用待处理修复
         id: patch
         run: |
@@ -180,7 +179,6 @@ jobs:
             echo
             echo "| 步骤 | 结果 |"
             echo "|---|---|"
-            echo "| 应用待处理修复 | ${{ steps.patch.outcome }} |"
             echo "| 拒绝被静默忽略的 assets | ${{ steps.assets_guard.outcome }} |"
             echo "| 环境自检 | ${{ steps.env_check.outcome }} |"
             echo "| Setup Gradle | ${{ steps.gradle_setup.outcome }} |"
