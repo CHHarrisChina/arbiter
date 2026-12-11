@@ -2156,12 +2156,19 @@ fun AppRoot(
                     else -> "该管理器 APK 内没有本机 KMI 的 KO，late-load 无法投放；请改用「静态 · 自带 KO」"
                 }
 
+                // 关键：先选了「动态」、之后才挑到不支持动态的管理器时，
+                // 光禁用选项不够 —— 选中状态还留在动态上，执行时才发现走不通。
+                // 这里直接切回静态，保证「选中的路线」永远是可执行的。
+                LaunchedEffect(dynamicBlocked) {
+                    if (dynamicBlocked && execDynamic) execDynamic = false
+                }
+
                 RouteOption(
                     c = c,
                     title = "动态 · 管理器 late-load",
                     badge = "推荐",
                     desc = "调用管理器自带的 ksud 加载官方 KO。不需要偏移表，换机型零适配成本。",
-                    selected = execDynamic,
+                    selected = execDynamic && !dynamicBlocked,
                     enabled = !dynamicBlocked,
                     disabledNote = dynamicNote,
                 ) {
