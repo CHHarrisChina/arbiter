@@ -5193,9 +5193,9 @@ fun SettingsTab(
             }
             Divider(c)
             SettingRow("时序参数覆盖", "默认", c.sub, c.text)
-            SettingRow("清理临时文件", "›", c.sub, c.text)
-            SettingRow("权限引导", "›", c.sub, c.text)
-            SettingRow("关于 Arbiter", "1.0", c.sub, c.text)
+            SettingRow("清理临时文件", "即将支持", c.sub.copy(alpha = 0.7f), c.sub)
+            SettingRow("权限引导", "即将支持", c.sub.copy(alpha = 0.7f), c.sub)
+            SettingRow("关于 Arbiter", appVersionName(), c.sub, c.text)
         }
     }
 }
@@ -5641,6 +5641,23 @@ fun ToggleRow(name: String, desc: String, checked: Boolean, c: ArbColors, onTogg
                     .background(Color.White)
             )
         }
+    }
+}
+
+/**
+ * 当前 App 的 versionName。
+ *
+ * 设置页以前把版本号写死成 "1.0"，改 build.gradle 的 versionName 之后界面不会跟着变 ——
+ * 发布预览版时就会出现「关于里写 1.0、实际装的是 0.1」这种自相矛盾。
+ */
+@Suppress("DEPRECATION")
+@Composable
+private fun appVersionName(): String {
+    val ctx = LocalContext.current
+    return remember {
+        runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "dev"
     }
 }
 
