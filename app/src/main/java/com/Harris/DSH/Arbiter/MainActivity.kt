@@ -174,6 +174,9 @@ val QuickCommands = listOf(
 )
 
 /** Shizuku 权限请求码 */
+/** 主题商店 / 主题包入口：功能未上线，预览版隐藏；正式调试时改 true */
+private const val SHOW_THEME_STORE: Boolean = false
+
 private const val SHIZUKU_PERM_REQUEST = 1001
 
 /* ---------------- 两套文字系统 ----------------
@@ -999,8 +1002,6 @@ fun AppRoot(
                             animationsOn, onAnimationsToggle,
                             autoRootOnBoot = autoRootOnBoot,
                             onAutoRootToggle = { autoRootOnBoot = !autoRootOnBoot },
-                            onPreviewSuccess = { showSuccessEffect = true },
-                            onPreviewFail = { exploitFailReason = it },
                             onRecheck = {
                                 // 清掉通道探测缓存与 ShellRouter 缓存，再重新探一遍 ——
                                 // 用户刚在管理器 / 无线调试软件里授权完，不该逼他重启 App
@@ -5089,9 +5090,6 @@ fun SettingsTab(
     onAnimationsToggle: () -> Unit,
     autoRootOnBoot: Boolean = false,
     onAutoRootToggle: () -> Unit = {},
-    /** 动效预览：不用跑提权就能确认成功/失败动效是否正常 */
-    onPreviewSuccess: () -> Unit = {},
-    onPreviewFail: (ExploitFailReason) -> Unit = {},
     /** 重新探测通道与 root 状态（授权完无线调试后手动刷新，不必重启 App） */
     onRecheck: () -> Unit = {},
 ) {
@@ -5100,43 +5098,6 @@ fun SettingsTab(
         Modifier.fillMaxSize().statusBarsPadding().verticalScroll(rememberScrollState())
             .padding(start = 18.dp, end = 18.dp, bottom = 116.dp)
     ) {
-        /* 动效预览：跑一次提权要重启 + 等 uptime，成本太高，
-         * 所以给个入口直接触发成功动效 / 失败弹窗，确认 UI 链路是通的。 */
-        ArbCard(backdrop, c) {
-            Text("动效预览", color = c.sub, fontSize = 13.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "不用跑提权就能确认成功动效与失败弹窗是否正常显示",
-                color = c.sub.copy(alpha = 0.7f), fontSize = 10.sp
-            )
-            Spacer(Modifier.height(10.dp))
-            ArbButton("成功动效", c.accent, Modifier.fillMaxWidth()) { onPreviewSuccess() }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "失败弹窗 · 逐个预览",
-                color = c.sub.copy(alpha = 0.7f), fontSize = 10.sp
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                ExploitFailReason.entries.forEach { r ->
-                    Box(
-                        Modifier.clip(RoundedCornerShape(9.dp))
-                            .background(RED.copy(alpha = 0.10f))
-                            .border(1.dp, RED.copy(alpha = 0.30f), RoundedCornerShape(9.dp))
-                            .clickable { onPreviewFail(r) }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(r.title, color = RED, fontSize = 9.5.sp, maxLines = 1)
-                    }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            ArbButton("重新检测设备状态", c.accent, Modifier.fillMaxWidth()) { onRecheck() }
-        }
-        Spacer(Modifier.height(16.dp))
 
         ArbCard(backdrop, c) {
             Text("主题", color = c.sub, fontSize = 13.sp)
@@ -5176,29 +5137,33 @@ fun SettingsTab(
         }
         Spacer(Modifier.height(16.dp))
 
-        /* 主题包（预留：后续接 .arb 解析） */
-        ArbCard(backdrop, c) {
-            Text("主题包", color = c.sub, fontSize = 13.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "导入 .arb 主题包，扩展更多风格与配色",
-                color = c.sub.copy(alpha = 0.8f), fontSize = 10.5.sp
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallActionButton("导入主题包", c) {
-                    themeMsg = "主题包导入即将支持"
+        /* 主题包 / 主题商店：功能未上线，预览版先隐藏。
+         * 正式调试主题商店时把 SHOW_THEME_STORE 改回 true 即可恢复整块 UI。 */
+        if (SHOW_THEME_STORE) {
+            /* 主题包（预留：后续接 .arb 解析） */
+            ArbCard(backdrop, c) {
+                Text("主题包", color = c.sub, fontSize = 13.sp)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "导入 .arb 主题包，扩展更多风格与配色",
+                    color = c.sub.copy(alpha = 0.8f), fontSize = 10.5.sp
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallActionButton("导入主题包", c) {
+                        themeMsg = "主题包导入即将支持"
+                    }
+                    SmallActionButton("管理已安装", c) {
+                        themeMsg = "已安装主题管理即将支持"
+                    }
                 }
-                SmallActionButton("管理已安装", c) {
-                    themeMsg = "已安装主题管理即将支持"
+                themeMsg?.let { msg ->
+                    Spacer(Modifier.height(10.dp))
+                    Text(msg, color = c.accent, fontSize = 10.5.sp)
                 }
             }
-            themeMsg?.let { msg ->
-                Spacer(Modifier.height(10.dp))
-                Text(msg, color = c.accent, fontSize = 10.5.sp)
-            }
+            Spacer(Modifier.height(16.dp))
         }
-        Spacer(Modifier.height(16.dp))
 
         ArbCard(backdrop, c) {
             Text("动效", color = c.sub, fontSize = 13.sp)
@@ -5214,6 +5179,18 @@ fun SettingsTab(
                 "开机后在后台尝试提权（需要已授权管理器）",
                 autoRootOnBoot, c, onAutoRootToggle
             )
+            Divider(c)
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("重新检测设备状态", color = c.text, fontSize = 13.sp)
+                    Spacer(Modifier.height(2.dp))
+                    Text("授权无线调试后无需重启 App", color = c.sub, fontSize = 10.sp)
+                }
+                SmallActionButton("检测", c) { onRecheck() }
+            }
             Divider(c)
             SettingRow("时序参数覆盖", "默认", c.sub, c.text)
             SettingRow("清理临时文件", "›", c.sub, c.text)

@@ -14,6 +14,9 @@ app/src/main/assets/*
 !app/src/main/assets/offsets-src/
 # 通用 KO：按 管理器 × KMI 分区的那 8 个官方版本（同 KMI 跨小版本通用）
 !app/src/main/assets/ko/
+# 内置壁纸与缩略图（约 1.2MB）：Wallpaper.kt 按 assets 路径加载，
+# 不在白名单里就会被通配吞掉 —— 表现为选择器里全是默认底图。
+!app/src/main/assets/wallpaper/
 # 直接放在 assets 根下的表文件（有些旧链路会往这里找）。
 # 不加这两行的话，往根目录放任何文件都会被上面的通配默默吞掉，
 # 本机能用、换台机器就消失，而且 git status 里看不出来。
