@@ -146,12 +146,12 @@ object StaticManagerCatalog {
             pkg = "com.xecpro.kernel",
             label = "XEC / Ultra",
             slug = "XEC-Ultra",
-            // KO 取自 v31457-ddce6f8a 的 Release，版本不符会被它的 userspace 拒绝
-            requiredVersion = "31457",
+            // KO 取自 v31459-2e209b84 的 Release，版本不符会被它的 userspace 拒绝
+            requiredVersion = "31459",
             githubUrl = "https://github.com/byBOOK10086/XECKernelPro/releases",
             mirrorUrl = null,
-            // late-load 对它无效：ksud 期望 KO 已在指定目录，投放不进去。
-            // 已由 KsudLateLoadExecutor 的 LATE_LOAD_UNSUPPORTED 提前拦掉。
+            // late-load 是否可用由 KoRouteExecutor 运行时扫 APK 内有无 KO 决定，
+            // 这里不再维护「不支持名单」。
             note = "8 档 KMI 官方 KO 已随包；仅静态（late-load 无法投放 KO）",
         ),
         Support(
@@ -208,7 +208,7 @@ object StaticManagerCatalog {
      * ```
      * SukiSU Nova     V3.0.0-R1        要抽成 3.0.0
      * KernelSU        v3.3.1           要抽成 3.3.1
-     * XEC / Ultra     v31457-ddce6f8a  要抽成 31457
+     * XEC / Ultra     v31459-2e209b84  要抽成 31459
      * MapleSU         5.2.1-manager-…  要抽成 5.2.1
      * ```
      *
@@ -225,7 +225,7 @@ object StaticManagerCatalog {
      * 用「版本核相等」或「互为主版本前缀」判定：
      *   3.0.0  vs V3.0.0-R1   → 3.0.0 == 3.0.0        ✅
      *   3.3.1  vs v3.3.1      → 3.3.1 == 3.3.1        ✅
-     *   31457  vs v31457-dd…  → 31457 == 31457        ✅
+     *   31459  vs v31459-dd…  → 31459 == 31459        ✅
      *   3.0.0  vs V3.1.0      → 不等且无前缀关系      ❌
      */
     fun versionMatches(installed: String?, required: String?): Boolean {
