@@ -1249,8 +1249,12 @@ fun AppRoot(
                                                     ctx.packageManager
                                                         .getPackageInfo(mgrPkg, 0).versionName
                                                 }.getOrNull()
+                                                // 不能用 startsWith：versionName 常带 v 前缀
+                                                // （v31459-ddce6f8a），前缀比较会直接判不符。
                                                 if (!need.isNullOrBlank() && actual != null &&
-                                                    !actual.trim().startsWith(need.trim())
+                                                    !com.Harris.DSH.Arbiter.manager
+                                                        .StaticManagerCatalog
+                                                        .versionMatches(actual, need)
                                                 ) {
                                                     p("❌ 管理器版本不符：KO 要求 v$need，已装 v$actual")
                                                     exploitFailReason = ExploitFailReason.VersionMismatch
@@ -2202,7 +2206,9 @@ fun AppRoot(
                             selected = execManager == m.packageName,
                             staticKo = staticKo,
                             staticKnown = sup != null,
-                            requiredVersion = needVer,
+                            // 动态路线由管理器的 ksud 自己加载 KO，
+                            // 我们这侧的「KO 版本要求」与它无关，不该在动态下提示。
+                            requiredVersion = if (execDynamic) null else needVer,
                             versionOk = versionOk,
                             coveredKmis = sup?.let {
                                 com.Harris.DSH.Arbiter.chainrunner.KoStore
@@ -3187,7 +3193,7 @@ fun HomeTab(
                     val allChains = buildList {
                         CVE_METAS.forEach { add(it.id.substringAfterLast("-") to it.title) }
                         DEDICATED_METAS.forEach {
-                            add("XRING-" + it.cve.substringAfterLast("-") to "玄戒 O1")
+                            add("XING-" + it.cve.substringAfterLast("-") to "玄戒 O1")
                         }
                     }
                     allChains.forEachIndexed { i, (code, desc) ->
@@ -3863,7 +3869,7 @@ fun ExploitTab(
                 ChainRow(
                     CveMeta(
                         id = "dedicated:${d.apk}",
-                        title = "XRING-${d.cve.substringAfterLast('-')}",
+                        title = "XING-${d.cve.substringAfterLast('-')}",
                         kernelRange = "自研 SoC",
                         adapted = false,
                         canJump = false,
