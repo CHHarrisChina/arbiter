@@ -3034,11 +3034,19 @@ fun HomeTab(
                         // root 授权三态：这个胶囊判断的是「管理器有没有给本 App 授权 root」，
                         // 不是「设备有没有 root」。所以没授权时不能亮绿。
                         val okGreen = Color(0xFF34C759)
+                        // root 授权四态（设备态 → 授权态，逐级递进）：
+                        //   1 未安装管理器：PackageManager 里找不到任何白名单包
+                        //   2 已安装未激活：装了，但内核态 root 没生效（管理器没接管）
+                        //   3 已激活未授权：root 生效了，但本 App 还没拿到 su 授权
+                        //   4 已授权：可正常用全功能终端
+                        // 「已安装」看 managerInstalled，「已激活」看 hasRoot —— 两者不能混。
                         val (rootText, rootTint) = when {
-                            !profile.managerInstalled ->
-                                "未激活" to RED
+                            !profile.managerInstalled && !profile.hasRoot ->
+                                "未安装管理器" to RED
+                            profile.managerInstalled && !profile.hasRoot ->
+                                "${profile.managerName ?: "管理器"} · 未激活" to RED
                             !rootGranted ->
-                                "${profile.managerName ?: "管理器"} · 未授权" to WARN
+                                "${profile.managerName ?: profile.rootManager ?: "管理器"} · 未授权" to WARN
                             else ->
                                 "${profile.rootManager ?: profile.managerName ?: "管理器"} · 已授权" to okGreen
                         }
