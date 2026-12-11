@@ -1,7 +1,6 @@
 package com.Harris.DSH.Arbiter.chainrunner
 
 import android.content.Context
-import com.Harris.DSH.Arbiter.ShizukuExecutor
 import java.io.File
 
 /**
@@ -59,34 +58,30 @@ object ChainSession {
     private const val MARK_KO_OK = "KO_LOAD_PASS"
 
     /**
-     * 部署 SO 到 /data/local/tmp。
+     * 定位可执行的 SO，并按需校验完整性。
      *
-     * ⚠️ 该目录被用户实测证明「反复写会坏，只有恢复出厂能救」，
-     * 所以**只在文件不存在或哈希不符时写一次**。
+     * ⚠️ 不再往 /data/local/tmp 推：该目录被实测证明反复写会损坏（文件变全 0，
+     * 只有恢复出厂能救）。SO 打包在 jniLibs 里，由系统解到 nativeLibraryDir，
+     * 那是 apk_data_file，shell 域可直接执行。
      */
     fun deploySo(ctx: Context, assetName: String, expectedSha256: String?): Result<String> = runCatching {
-        val target = "$DEPLOY_DIR/$SO_NAME"
-        val local = File(ctx.filesDir, "chain/$SO_NAME")
-
-        // 从 assets 解到私有目录（App 自己能读）
-        local.parentFile?.mkdirs()
-        if (!local.exists() || local.length() == 0L) {
-            ctx.assets.open(assetName).use { input ->
-                local.outputStream().use { out -> input.copyTo(out) }
+        // SO 直接从 nativeLibraryDir 执行（apk_data_file，shell 域可执行），不落任何可写目录。
+        //
+        // 旧实现会往 /data/local/tmp 推，有两处硬伤：
+        //  ① `cat > 'file'` 没有 stdin，会一直挂到 60 秒超时才返回；
+        //  ② 超时后函数照样返回 target，等于「报告部署成功、实际一个字节都没写」。
+        // 而该目录本身已被实测证明反复写会损坏（文件变全 0），也不该再写。
+        val path = File(ctx.applicationInfo.nativeLibraryDir, assetName)
+        require(path.exists()) {
+            "nativeLibraryDir 里没有 $assetName（检查 useLegacyPackaging = true）"
+        }
+        if (!expectedSha256.isNullOrBlank()) {
+            val actual = ChainEngine.sha256(path)
+            require(actual.equals(expectedSha256, ignoreCase = true)) {
+                "$assetName 校验失败：期望 $expectedSha256，实际 $actual"
             }
         }
-
-        // 推一次到 tmp（仅当远端缺失/尺寸不符）
-        val remoteSize = ShizukuExecutor.exec(
-            "[ -f '$target' ] && stat -c %s '$target' || echo 0", 10_000
-        ).trim().toIntOrNull() ?: 0
-        if (remoteSize != local.length().toInt()) {
-            ShizukuExecutor.exec(
-                "cat > '$target' && chmod 700 '$target'", 60_000
-            )
-            // 注：真正的二进制写入走 [pushBinary]，这里仅做占位校验
-        }
-        target
+        path.absolutePath
     }
 
     /**

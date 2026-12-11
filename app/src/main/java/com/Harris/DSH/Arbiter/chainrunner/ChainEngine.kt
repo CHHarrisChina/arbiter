@@ -126,16 +126,10 @@ object ChainEngine {
                 candidate.absolutePath
             }
 
-            SoLocation.ShellTmp -> {
-                // 只有走 TMP 兜底时才需要本地副本
-                val local = ensureLocalCopy(ctx, cfg)
-                val remote = "$TMP_DIR/$SO_NAME"
-                // 只写一次：尺寸 + 哈希都一致就跳过
-                if (!remoteMatches(remote, local)) {
-                    pushToShell(local, remote)
-                }
-                remote
-            }
+            SoLocation.ShellTmp -> error(
+                "已停用把 SO 推到 /data/local/tmp 的方案：该目录被实测证明反复写会损坏" +
+                    "（文件变全 0，只有恢复出厂能救）。SO 改为直接从 nativeLibraryDir 执行。"
+            )
         }
     }
 

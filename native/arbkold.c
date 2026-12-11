@@ -226,8 +226,10 @@ static int load_via_memfd(unsigned char *image, size_t size) {
         close(fd);
         return -1;
     }
-    /* 只跳过 vermagic：符号已由我们填成 SHN_ABS，不需要内核再解析，
-       所以不必开 IGNORE_MODVERSIONS（保留 CRC 校验作为额外保险）。 */
+    /* 两个检查都跳过：
+       - IGNORE_VERMAGIC：官方 KO 编在 6.12.76，本机是 6.12.69，vermagic 串必然不同；
+       - IGNORE_MODVERSIONS：同理，各家 KO 的 symbol CRC 与目标内核不一定一致。
+       符号已由我们填成 SHN_ABS，内核不再 resolve_symbol，安全性由偏移表保证。 */
     result = (int)syscall(SYS_finit_module, fd, "",
                           MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC);
     printf("KO_FINIT_MODULE result=%d errno=%d flags=IGNORE_MODVERSIONS|IGNORE_VERMAGIC\n", result,
