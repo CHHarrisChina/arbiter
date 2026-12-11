@@ -131,31 +131,43 @@ class KsudLateLoadExecutor : KoRouteExecutor {
             "lib/arm64-v8a/kernelsu.ko",
         )
 
-        /**
-         * 明确不支持 late-load 的管理器。
-         *
-         * **XEC / Ultra（com.xecpro.kernel）**：它的 ksud 期望 KO 已经躺在自己指定的
-         * 目录里，late-load 只负责触发加载、没法把文件投放进去，所以这条路对它无效。
-         * 虽然它的 Release 现在提供 8 个 KMI 的独立 KO，但只能走静态路线
-         * （由 libarbkold 填符号后 finit_module）。
-         *
-         * 这跟「能力不够」无关，是投放机制对不上 —— 所以在这里提前拦掉，
-         * 而不是等提权完、root shell 起来了才发现加载不了。
-         */
-        private val LATE_LOAD_UNSUPPORTED = setOf("com.xecpro.kernel")
+    }
+
+    /**
+     * 管理器 APK 里有没有本机 KMI 对应的 KO。
+     *
+     * 这是 late-load 能不能用的**唯一判据**，不维护任何「不支持名单」：
+     * 管理器把 KO 打进包就能用，没打就不能用，以后它改好了这里自动放行。
+     *
+     * 先按已知路径精确匹配，再退化为「任意层级、文件名含 KMI 的 .ko」，
+     * 这样上游换目录、换命名也认得出。
+     */
+    private fun hasEmbeddedKo(env: RouteEnv): Boolean {
+        val apk = env.managerApk ?: return false
+        val exact = KO_SEARCH_PATTERNS.map { it.replace("{kmi}", env.kmi) }
+        return runCatching {
+            java.util.zip.ZipFile(apk).use { zip ->
+                zip.entries().asSequence().any { e ->
+                    val n = e.name
+                    exact.any { it.equals(n, ignoreCase = true) } ||
+                        (n.endsWith(".ko", ignoreCase = true) &&
+                            n.contains(env.kmi, ignoreCase = true))
+                }
+            }
+        }.getOrDefault(false)
     }
 
     override fun precheck(env: RouteEnv): RouteCheck {
-        if (env.managerPackage != null && env.managerPackage in LATE_LOAD_UNSUPPORTED)
-            return RouteCheck.unavailable(
-                "该管理器的 late-load 无法投放 KO（期望文件已在指定目录），请改用静态路线"
-            )
         if (env.ksudPath.isNullOrBlank())
             return RouteCheck.unavailable("未检测到任何 KSU 系管理器的 ksud")
         if (env.managerPackage.isNullOrBlank())
             return RouteCheck.unavailable("未识别到管理器包名")
         if (!KsudKmi.isVulnerable(env.kmi))
             return RouteCheck.unavailable("当前内核（${env.kmi}）不在漏洞覆盖范围内")
+        if (!hasEmbeddedKo(env))
+            return RouteCheck.unavailable(
+                "该管理器 APK 内没有 ${env.kmi} 的 KO，late-load 无法投放；请改用静态路线"
+            )
         return RouteCheck.Ready
     }
 
