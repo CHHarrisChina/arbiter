@@ -2134,15 +2134,41 @@ fun AppRoot(
                 )
                 Spacer(Modifier.height(14.dp))
 
+                // 动态路线能不能选，取决于「所选管理器的 APK 里有没有 KO」。
+                // 这是运行时探测出来的（ManagerScanner 扫 APK），不靠写死的名单。
+                val mgrCaps = remember {
+                    runCatching {
+                        com.Harris.DSH.Arbiter.manager.ManagerScanner(ctx).scan()
+                            .managers.associate { it.packageName to it.capability }
+                    }.getOrDefault(emptyMap())
+                }
+                val selCap = execManager?.let { mgrCaps[it] }
+                val dynamicBlocked = execManager != null && when (selCap) {
+                    com.Harris.DSH.Arbiter.manager.ManagerScanner.Capability.Both,
+                    com.Harris.DSH.Arbiter.manager.ManagerScanner.Capability.DynamicOnly -> false
+                    else -> true
+                }
+                val dynamicNote = when {
+                    !dynamicBlocked -> null
+                    selCap == null -> "读不到该管理器的包信息（未安装或不可见）"
+                    selCap == com.Harris.DSH.Arbiter.manager.ManagerScanner.Capability.StaticOnly ->
+                        "该管理器没有 ksud，无法执行 late-load；请改用「静态 · 自带 KO」"
+                    else -> "该管理器 APK 内没有本机 KMI 的 KO，late-load 无法投放；请改用「静态 · 自带 KO」"
+                }
+
                 RouteOption(
                     c = c,
                     title = "动态 · 管理器 late-load",
                     badge = "推荐",
                     desc = "调用管理器自带的 ksud 加载官方 KO。不需要偏移表，换机型零适配成本。",
                     selected = execDynamic,
+                    enabled = !dynamicBlocked,
+                    disabledNote = dynamicNote,
                 ) {
-                    // 特殊链只支持静态，点「动态」不生效
-                    if (selectedChain?.id?.startsWith("dedicated:") != true) execDynamic = true
+                    // 特殊链只支持静态；管理器不支持动态时同样不生效
+                    if (selectedChain?.id?.startsWith("dedicated:") != true && !dynamicBlocked) {
+                        execDynamic = true
+                    }
                 }
 
                 Spacer(Modifier.height(10.dp))
@@ -2461,6 +2487,9 @@ fun RouteOption(
     badge: String?,
     desc: String,
     selected: Boolean,
+    /** 不可用时置灰并拦掉点击，同时用 [disabledNote] 说明原因。 */
+    enabled: Boolean = true,
+    disabledNote: String? = null,
     onClick: () -> Unit,
 ) {
     Box(
@@ -2475,12 +2504,16 @@ fun RouteOption(
                 if (selected) c.accent.copy(alpha = 0.55f) else c.sub.copy(alpha = 0.20f),
                 RoundedCornerShape(16.dp),
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(14.dp),
     ) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    title,
+                    color = if (enabled) c.text else c.sub.copy(alpha = 0.55f),
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                )
                 if (badge != null) {
                     Spacer(Modifier.width(8.dp))
                     Box(
@@ -2498,7 +2531,15 @@ fun RouteOption(
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Text(desc, color = c.sub, fontSize = 10.5.sp, lineHeight = 16.sp)
+            Text(
+                desc,
+                color = if (enabled) c.sub else c.sub.copy(alpha = 0.45f),
+                fontSize = 10.5.sp, lineHeight = 16.sp,
+            )
+            if (!enabled && disabledNote != null) {
+                Spacer(Modifier.height(6.dp))
+                Text(disabledNote, color = WARN, fontSize = 10.sp, lineHeight = 15.sp)
+            }
         }
     }
 }
