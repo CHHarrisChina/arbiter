@@ -59,8 +59,13 @@
         <package android:name="com.sukisu.nova" />
         <package android:name="com.rifsxd.ksunext" />
         <package android:name="io.milksu.manager" />
-        <package android:name="com.xepro.kernel" />
+        <package android:name="com.xecpro.kernel" />
         <package android:name="com.sevenk.core" />
+        <package android:name="dev.maplesu.manager" />
+        <package android:name="me.yuki.fina" />
+        <package android:name="com.resukisu.resukisu" />
+        <package android:name="io.github.fixz.stersu" />
+
         <package android:name="com.topjohnwu.magisk" />
         <package android:name="me.bmax.apatch" />
         <!-- 三家无线调试软件也必须声明：Android 11+ 的包可见性限制会让未声明的包
