@@ -217,7 +217,7 @@ fun ChainCompass(
         dedicated.map { d ->
             CveMeta(
                 id = "dedicated:${d.apk}",
-                title = "XING-${d.cve.substringAfterLast('-')}",
+                title = "XRING-${d.cve.substringAfterLast('-')}",
                 kernelRange = "自研 SoC",
                 adapted = false,
                 canJump = false,
@@ -532,7 +532,7 @@ fun ChainCompass(
 /** 节点上显示的短代号。`CVE-2026-98260` → `98260`；专用链 → `O1-98260`。 */
 private fun shortCode(meta: CveMeta): String = when {
     meta.id.startsWith("dedicated:") -> {
-        // 玄戒两条链的 title 形如 XING-98260，取尾部数字避免节点里溢出
+        // 玄戒两条链的 title 形如 XRING-98260，取尾部数字避免节点里溢出
         val tail = meta.title.substringAfterLast('-')
         if (tail.isBlank() || tail == meta.title) "O1" else "O1-$tail"
     }

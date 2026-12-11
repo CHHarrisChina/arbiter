@@ -1,7 +1,7 @@
 package com.Harris.DSH.Arbiter.manager
 
 import android.content.Context
-import com.Harris.DSH.Arbiter.STATIC_MANAGERS
+import com.Harris.DSH.Arbiter.ManagerDetector
 
 /**
  * 管理器扫描 + ksud 定位。
@@ -89,7 +89,13 @@ class ManagerScanner(private val context: Context) {
         val pm = context.packageManager
         val out = ArrayList<DetectedManager>()
 
-        for ((pkg, label) in STATIC_MANAGERS) {
+        // 不按包名白名单枚举：白名单只能覆盖「作者见过的管理器」，
+        // 新出的分支（MapleSU、FinaSU、StersSU 这些都是后来才有的）永远赶不上。
+        // 改为交给 ManagerDetector 做多特征识别（包名关键词 + native 库 + 权限声明），
+        // 它对没见过包名的管理器同样有效。
+        for (m in ManagerDetector.detect(context)) {
+            val pkg = m.packageName
+            val label = m.label
             val info = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull() ?: continue
             val appInfo = info.applicationInfo ?: continue
             val libDir = appInfo.nativeLibraryDir

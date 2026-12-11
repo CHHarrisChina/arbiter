@@ -2,6 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- 枚举全部已安装应用：管理器检测不能只靠包名白名单，
+         否则新出的管理器永远检测不到。Android 11+ 不加这条，
+         getInstalledPackages 只能看到 <queries> 里声明过的包。 -->
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+
     <!-- Shizuku：通过 UserService 拿到 shell 权限（uid 2000） -->
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
     <!-- Shevery：14.x 起移除 API_V23，改为自有运行时权限；binder 仍走 Shizuku 兼容 provider -->

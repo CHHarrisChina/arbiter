@@ -3187,7 +3187,7 @@ fun HomeTab(
                     val allChains = buildList {
                         CVE_METAS.forEach { add(it.id.substringAfterLast("-") to it.title) }
                         DEDICATED_METAS.forEach {
-                            add("XING-" + it.cve.substringAfterLast("-") to "玄戒 O1")
+                            add("XRING-" + it.cve.substringAfterLast("-") to "玄戒 O1")
                         }
                     }
                     allChains.forEachIndexed { i, (code, desc) ->
@@ -3863,7 +3863,7 @@ fun ExploitTab(
                 ChainRow(
                     CveMeta(
                         id = "dedicated:${d.apk}",
-                        title = "XING-${d.cve.substringAfterLast('-')}",
+                        title = "XRING-${d.cve.substringAfterLast('-')}",
                         kernelRange = "自研 SoC",
                         adapted = false,
                         canJump = false,
