@@ -163,13 +163,24 @@ jobs:
           du -h out/arbiter.apk | tee -a ci-logs/apk.log
           sha256sum out/arbiter.apk | tee -a ci-logs/apk.log
 
-      - uses: actions/upload-artifact@v6
+      # 不再用 Actions 制品：APK 约 96 MB，历史制品已把存储配额打满
+      # （Artifact storage quota has been hit）。改为发布到 Release 资产，
+      # 发布资产不占 Actions 制品配额，也方便直接下载核对。
+      - name: 发布预览版（Release 资产）
+        id: release
         if: success()
-        with:
-          name: arbiter-apk
-          path: out/arbiter.apk
-          # APK 约 96 MB；保留期设短，避免历史制品把 Actions 存储配额堆满
-          retention-days: 1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts | head -1)"
+          echo "tag=$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" out/arbiter.apk --clobber
+          else
+            gh release create "$TAG" out/arbiter.apk --prerelease \
+              --title "$TAG 预览测试版" \
+              --notes "预览测试版 · 提交 $GITHUB_SHA · 自备密钥签名"
+          fi
 
       - name: 把诊断结果写回 ci-logs 分支
         if: always()
