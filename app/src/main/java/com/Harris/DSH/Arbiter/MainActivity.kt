@@ -5686,16 +5686,22 @@ fun KernelDetailPage(
     val scope = rememberCoroutineScope()
     var bootInfo by remember { mutableStateOf<ImageInfo?>(null) }
     var bootLoading by remember { mutableStateOf(false) }
+    var bootStage by remember { mutableStateOf("") }
+    var bootReport by remember {
+        mutableStateOf<com.Harris.DSH.Arbiter.kallsyms.KernelTableGenerator.Report?>(null)
+    }
 
     val bootPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         bootLoading = true
+        bootReport = null
+        bootStage = "读取文件…"
         scope.launch {
+            val tmp = File(ctx.cacheDir, "kernel_boot.img")
             bootInfo = withContext(Dispatchers.IO) {
                 runCatching {
-                    val tmp = File(ctx.cacheDir, "kernel_boot.img")
                     ctx.contentResolver.openInputStream(uri)?.use { input ->
                         tmp.outputStream().use { out -> input.copyTo(out) }
                     }
@@ -5704,6 +5710,22 @@ fun KernelDetailPage(
                     ImageInfo("读取失败", "", 0, "未知", emptyList(), error = e.message)
                 }
             }
+            val bi = bootInfo
+            if (bi != null && bi.ok) {
+                // 真正解析内核并生成整机符号表（之前只读 header，等于没接上）
+                bootReport = withContext(Dispatchers.IO) {
+                    runCatching {
+                        com.Harris.DSH.Arbiter.kallsyms.KernelTableGenerator.generate(
+                            ctx, tmp, profile.kernel,
+                        ) { msg -> bootStage = msg }
+                    }.getOrElse { e ->
+                        com.Harris.DSH.Arbiter.kallsyms.KernelTableGenerator.Report(
+                            false, "生成失败：${e.message ?: "未知异常"}"
+                        )
+                    }
+                }
+            }
+            bootStage = ""
             bootLoading = false
         }
     }
@@ -5856,6 +5878,10 @@ fun KernelDetailPage(
                 if (bootLoading) "解析中…" else "选择 boot.img",
                 c.accent, Modifier.fillMaxWidth()
             ) { bootPicker.launch(arrayOf("*/*")) }
+            if (bootLoading && bootStage.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(bootStage, color = c.sub, fontSize = 10.sp)
+            }
             Spacer(Modifier.height(10.dp))
 
             val bi = bootInfo
@@ -5878,6 +5904,46 @@ fun KernelDetailPage(
                     Text("解析失败：${bi.error}", color = RED, fontSize = 11.sp)
                 }
                 Spacer(Modifier.height(10.dp))
+            }
+
+            // 完整符号表生成结果：成功时给出符号数，并与内置表逐条比对（真机验证用）
+            bootReport?.let { r ->
+                Divider(c)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    (if (r.ok) "✅ " else "❌ ") + r.message,
+                    color = if (r.ok) Color(0xFF34C759) else RED,
+                    fontSize = 11.5.sp, lineHeight = 16.sp,
+                )
+                if (r.ok) {
+                    r.file?.let {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "已写入：${it.name}（${ImageInspector.fmtSize(it.length())}）",
+                            color = c.text, fontSize = 10.sp,
+                        )
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        when {
+                            r.comparedWithBuiltin && r.mismatch == 0 ->
+                                "与内置表逐条一致（内置 ${r.builtinCount} 条）——解析验证通过"
+                            r.comparedWithBuiltin ->
+                                "⚠ 与内置表有 ${r.mismatch} 条差异（内置 ${r.builtinCount} 条），先不要用它提权"
+                            else -> "已保存；前置检查会自动改用这张表"
+                        },
+                        color = if (r.comparedWithBuiltin && r.mismatch > 0)
+                            Color(0xFFE5A54F) else c.sub,
+                        fontSize = 10.sp, lineHeight = 15.sp,
+                    )
+                    if (r.dropped > 0) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "丢弃 ${r.dropped} 个越界项（地址超出内核镜像范围）",
+                            color = c.sub, fontSize = 10.sp,
+                        )
+                    }
+                }
             }
 
         }
