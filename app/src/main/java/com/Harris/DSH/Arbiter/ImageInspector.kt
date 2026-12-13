@@ -83,14 +83,10 @@ object ImageInspector {
         fields += "OS 版本" to decodeOsVersion(osVersion)
         fields += "文件大小" to fmtSize(size)
 
-        // 内核版本串：在内核段前 2MB 内搜 "Linux version "
+        // 内核版本串：按正确偏移取出内核段（含 LZ4 解压）后，在整镜像里找。
+        // 不能用 headerSize 当数据偏移：v3/v4 的内核从 4096 开始。
         val kernelVersion = runCatching {
-            val scanLen = minOf(kernelSize.toLong(), 2L * 1024 * 1024).toInt()
-            if (scanLen <= 0) return@runCatching null
-            val buf = ByteArray(scanLen)
-            raf.seek(headerSize.toLong())
-            raf.readFully(buf)
-            findKernelVersion(buf)
+            extractKernel(file)?.let { findKernelRelease(it) }
         }.getOrNull()
 
         if (kernelVersion != null) {
@@ -245,24 +241,37 @@ object ImageInspector {
     private fun hex(data: ByteArray, n: Int): String =
         data.take(n).joinToString(" ") { "%02X".format(it) }
 
-    private fun findKernelVersion(buf: ByteArray): String? {
+    /**
+     * 在整张（已解压的）内核镜像里找 `Linux version `，返回完整 release 串。
+     *
+     * 必须扫全镜像：release 串位置不固定，实测小米镜像在 17~19 MB 处。
+     * 先比首字节过滤，避免对 40 MB 镜像做逐字节双重循环。
+     */
+    fun findKernelRelease(image: ByteArray): String? {
         val marker = "Linux version ".toByteArray()
-        for (i in 0..(buf.size - marker.size - 1)) {
-            var hit = true
-            for (j in marker.indices) {
-                if (buf[i + j] != marker[j]) { hit = false; break }
-            }
-            if (hit) {
-                val sb = StringBuilder()
-                var k = i + marker.size
-                while (k < buf.size && sb.length < 96) {
-                    val ch = buf[k].toInt() and 0xFF
-                    if (ch < 0x20 || ch > 0x7E) break
-                    sb.append(ch.toChar())
-                    k++
+        val first = marker[0]
+        val last = image.size - marker.size
+        var i = 0
+        while (i <= last) {
+            if (image[i] == first) {
+                var hit = true
+                for (j in 1 until marker.size) {
+                    if (image[i + j] != marker[j]) { hit = false; break }
                 }
-                return sb.toString().trim()
+                if (hit) {
+                    // release 串本身不含空格；后面的 "(kleaf@build-host) (...)" 不要
+                    val sb = StringBuilder()
+                    var k = i + marker.size
+                    while (k < image.size && sb.length < 128) {
+                        val ch = image[k].toInt() and 0xFF
+                        if (ch <= 0x20 || ch > 0x7E) break
+                        sb.append(ch.toChar())
+                        k++
+                    }
+                    return sb.toString().trim()
+                }
             }
+            i++
         }
         return null
     }

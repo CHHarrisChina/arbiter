@@ -1287,6 +1287,25 @@ fun AppRoot(
                                             return@launch
                                         }
                                         p("✅ 提权表：${explFile.name}（${explFile.length()} 字节）")
+                                        // 严格校验：表头 release 必须等于当前内核，
+                                        // 否则说明这张表是别的系统版本生成的，拒绝使用。
+                                        val explRelease = runCatching {
+                                            explFile.useLines { lines ->
+                                                lines.firstOrNull {
+                                                    it.startsWith("# kernel_release:")
+                                                }
+                                            }?.substringAfter(':')?.trim()
+                                        }.getOrNull()
+                                        if (explRelease != null &&
+                                            explRelease != effectiveProfile.kernel
+                                        ) {
+                                            p("❌ 提权表属于内核：$explRelease")
+                                            p("   与本机 ${effectiveProfile.kernel} 不一致，拒绝使用")
+                                            exploitFailReason =
+                                                ExploitFailReason.TableIncomplete
+                                            preflightDone = true
+                                            return@launch
+                                        }
                                         // 静态路线还要验 KO 表。
                                         // KO 表按所选管理器的真实文件名生成 —— 通用链只用
                                         // 标准 KO，与链无关，所以这里用管理器的 KO 文件名。
@@ -2321,14 +2340,26 @@ fun AppRoot(
                                 // 模板：优先按本机内核精确匹配，找不到就用第一张
                                 val all = com.Harris.DSH.Arbiter.chainrunner.KernelTableStore
                                     .listAll(ctx).values.flatten()
+                                // 模板必须与内核精确匹配：DP_* 结构偏移按内核版本来的，
+                                // 拿别的机型的表会生成「结构偏移错」的提权表（可能直接崩内核）。
                                 val tpl = all.firstOrNull {
                                     effectiveProfile.kernel.startsWith(it.release)
-                                } ?: all.firstOrNull() ?: error("没有任何模板表")
-                                com.Harris.DSH.Arbiter.chainrunner.OffsetTableFilter
-                                    .prepareExploitOnly(
-                                        ctx, model, release,
-                                        java.io.File(tpl.path).readText(),
+                                } ?: error(
+                                    "没有与内核 ${effectiveProfile.kernel} 匹配的模板表，" +
+                                        "拒绝用其他机型的结构偏移"
+                                )
+                                val (_, explMissing) =
+                                    com.Harris.DSH.Arbiter.chainrunner.OffsetTableFilter
+                                        .prepareExploitOnly(
+                                            ctx, model, release,
+                                            java.io.File(tpl.path).readText(),
+                                        )
+                                if (explMissing.isNotEmpty()) {
+                                    error(
+                                        "提权表缺 ${explMissing.size} 个关键符号：" +
+                                            explMissing.take(3).joinToString()
                                     )
+                                }
                                 // 静态路线：KO 表也在这一步筛好，别拖到「开始提权」之后。
                                 // 这样两张表任何一张生成失败，都会在覆盖层里当场报出来，
                                 // 而不是等用户点了提权才发现。
@@ -5925,21 +5956,38 @@ fun KernelDetailPage(
                     }
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        when {
-                            r.comparedWithBuiltin && r.mismatch == 0 ->
-                                "与内置表逐条一致（内置 ${r.builtinCount} 条）——解析验证通过"
-                            r.comparedWithBuiltin ->
-                                "⚠ 与内置表有 ${r.mismatch} 条差异（内置 ${r.builtinCount} 条），先不要用它提权"
-                            else -> "已保存；前置检查会自动改用这张表"
-                        },
-                        color = if (r.comparedWithBuiltin && r.mismatch > 0)
-                            Color(0xFFE5A54F) else c.sub,
-                        fontSize = 10.sp, lineHeight = 15.sp,
+                        "镜像内核：${r.imageRelease ?: "未找到"}",
+                        color = c.sub, fontSize = 10.sp, lineHeight = 15.sp,
                     )
-                    if (r.dropped > 0) {
+                    Text(
+                        "本机内核：${r.deviceRelease}",
+                        color = c.sub, fontSize = 10.sp, lineHeight = 15.sp,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    if (!r.adopted) {
+                        Text(
+                            "⚠ 两者不一致：这张表只供查看/导出，提权流程不会采用",
+                            color = Color(0xFFE5A54F), fontSize = 10.sp, lineHeight = 15.sp,
+                        )
+                    } else {
+                        Text(
+                            when {
+                                r.comparedWithBuiltin && r.mismatch == 0 && r.onlyInBuiltin == 0 ->
+                                    "与内置表逐条一致（内置 ${r.builtinCount} 条）——解析验证通过"
+                                r.comparedWithBuiltin ->
+                                    "⚠ 与内置表：地址差 ${r.mismatch} 条，内置表独有 ${r.onlyInBuiltin} 条"
+                                else -> "已按镜像 release 保存；提权流程会采用这张表"
+                            },
+                            color = if (r.comparedWithBuiltin &&
+                                (r.mismatch > 0 || r.onlyInBuiltin > 0)
+                            ) Color(0xFFE5A54F) else c.sub,
+                            fontSize = 10.sp, lineHeight = 15.sp,
+                        )
+                    }
+                    if (r.dropped > 0 || r.skippedNonIdent > 0) {
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            "丢弃 ${r.dropped} 个越界项（地址超出内核镜像范围）",
+                            "丢弃越界 ${r.dropped} 项；过滤编译器局部符号 ${r.skippedNonIdent} 项",
                             color = c.sub, fontSize = 10.sp,
                         )
                     }

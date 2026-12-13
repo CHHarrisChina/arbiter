@@ -157,11 +157,15 @@ object OffsetTableFilter {
         val sym = parseFull(fullText)
         val missing = mutableListOf<String>()
 
+        // 硬失败：缺这两项说明整张表不属于当前内核。继续下去只会产出一张
+        // 「数值来自别的内核、却看着正常」的表 —— 比直接报错危险得多。
         val initTask = sym["init_task"]?.toULongOrNull(16)
+            ?: error("完整表缺少 init_task，拒绝生成提权表（表可能不属于当前内核）")
         val imageBase = sym["_text"]?.toULongOrNull(16)
+            ?: error("完整表缺少 _text，拒绝生成提权表")
 
         val derived = HashMap<String, String>()
-        if (initTask != null && imageBase != null) {
+        run {
             // 常量偏移取自模板实测值（与 gen-offsets-conf.py 的派生结果一致）：
             //   link_zero_r   = init_task + 0x980   （pending 链表节点）
             //   link_cycle_c  = init_task + 0x7b8   （thread_node）

@@ -34,8 +34,8 @@ android {
         minSdk = 33
         // 与 compileSdk 对齐；MT 等工具显示的「支持最高安卓 X」看的就是这个值。
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.0.0"
+        versionCode = 3
+        versionName = "1.0.1"
     }
 
     buildTypes {

@@ -11,9 +11,8 @@ import java.io.File
  * ## 为什么要有它
  *
  * 提权链要的偏移表是「整机全量符号表」形态（十几万条 `name 0xaddr`）。
- * 之前这张表只能由 PC 上的 `tools/gen-offsets-conf.py` 生成，App 里
- * [com.Harris.DSH.Arbiter.kallsyms.KallsymsParser] 虽然写好了，却**没有接线**：
- * 「选择 boot.img」只读了 header 元信息，从没真正解析过符号。
+ * 之前这张表只能由 PC 上的脚本生成，App 里 [KallsymsParser] 虽然写好了，
+ * 却**没有接线**：选择 boot.img 只读了 header 元信息，从没真正解析过符号。
  *
  * 这里把链路补齐：
  *
@@ -25,13 +24,19 @@ import java.io.File
  *   → 写 files/offsets-src/full_<model>_<release>.conf
  * ```
  *
- * 输出格式必须与 [OffsetTableFilter.parseFull] 的约定一致：
- * 每行 `name 0x<hex>`，`#` 开头为注释；地址是**未加 KASLR slide 的链接期地址**。
+ * ## 采用策略：解析永远允许，采用才校验
+ *
+ * - 文件名里的 release 取自**镜像里**的 `Linux version` 串，不是设备 uname
+ * - 镜像 release == 设备内核 → 正常命名，提权流程会采用
+ * - 不一致 → 仍然写出（供查看/导出），但文件名带 `_mismatch`，
+ *   precheck 只认表头 release == 设备内核的表，所以不会被误用
  *
  * ## 安全约束
  *
  * - 解析失败返回 [Report.ok] = false，**绝不返回半成品表**（错表会 panic 内核）
- * - 生成后若 assets 里有同名内置表，逐条比对并给出差异数，便于真机验证解析正确性
+ * - 写表时过滤非 C 标识符的编译器局部符号（`.compoundliteral*`、`__pi_$d.*`），
+ *   与仓库里既有的表保持一致
+ * - 与内置表比对时只比 C 标识符，额外/缺失分开报告
  */
 object KernelTableGenerator {
 
@@ -42,20 +47,33 @@ object KernelTableGenerator {
         val symbolCount: Int = 0,
         /** 被丢弃的越界/不可打印项。 */
         val dropped: Int = 0,
+        /** 被过滤掉的非 C 标识符符号数。 */
+        val skippedNonIdent: Int = 0,
         /** 写出的表文件（ok 时有效）。 */
         val file: File? = null,
-        /** 是否与内置表做过比对（仅当 assets 里有同名表时）。 */
+        /** 镜像里读到的完整内核 release 串。 */
+        val imageRelease: String? = null,
+        /** 设备当前内核（调用方传入）。 */
+        val deviceRelease: String = "",
+        /** 镜像 release 是否与设备内核一致；不一致时表不会被提权流程采用。 */
+        val adopted: Boolean = true,
+        /** 是否与内置表做过比对（仅当采用且 assets 里有同名表时）。 */
         val comparedWithBuiltin: Boolean = false,
-        /** 与内置表不一致的符号条数。 */
+        /** 与内置表地址不一致的符号数。 */
         val mismatch: Int = 0,
+        /** 内置表独有的符号数（正常应为 0）。 */
+        val onlyInBuiltin: Int = 0,
         /** 内置表的符号数，便于对照。 */
         val builtinCount: Int = 0,
     )
 
+    /** C 标识符：仓库里既有的表只收这类名字。 */
+    private val IDENT = Regex("[A-Za-z_][A-Za-z0-9_]*")
+
     /**
      * 解析 boot.img 并生成完整符号表。
      *
-     * @param kernelRelease 本机完整内核串（如 `6.12.69-android16-6-…`），写入表头用于溯源
+     * @param kernelRelease 设备当前完整内核串（uname -r），用于判断是否采用
      * @param onProgress 阶段回调；可能在 IO 线程调用，UI 层需自行切主线程
      */
     fun generate(
@@ -83,57 +101,97 @@ object KernelTableGenerator {
                 "解析失败：镜像里没找到可用的 kallsyms 布局。" +
                     "可能不是本工具支持的内核镜像，或内核布局有大变化"
             )
-
         if (parsed.symbols.isEmpty()) {
             return Report(false, "解析结果为空，已放弃写入（不生成空表）")
         }
 
+        // 镜像自己的 release（不是设备 uname）—— 采用策略的依据
+        val imageRelease = ImageInspector.findKernelRelease(kernel)
+        val deviceRelease = kernelRelease.trim()
+        val adopted = imageRelease == null || imageRelease == deviceRelease
+        val headerRelease = imageRelease ?: deviceRelease
+
         val model = OffsetTableFilter.modelTag()
-        val release = OffsetTableFilter.releaseTag(kernelRelease)
+        val deviceTag = OffsetTableFilter.releaseTag(deviceRelease)
+        val imageTag = OffsetTableFilter.releaseTag(headerRelease)
+        val fileName = if (adopted) {
+            OffsetTableFilter.fullTableName(model, deviceTag)
+        } else {
+            // 与设备内核不一致：另存，避免被提权流程当成当前内核的表
+            "full_${model}_${imageTag}_mismatch.conf"
+        }
         val dir = OffsetTableFilter.srcDir(ctx)
-        val out = File(dir, OffsetTableFilter.fullTableName(model, release))
+        val out = File(dir, fileName)
 
         onProgress("写入 ${out.name}…")
+        var written = 0
+        var skipped = 0
         out.bufferedWriter(Charsets.UTF_8).use { w ->
             w.write("# format: 1\n")
-            w.write("# kernel_release: $kernelRelease\n")
-            w.write("# generated: app/kallsyms (symbols=${parsed.symbols.size}, dropped=${parsed.dropped})\n")
+            w.write("# kernel_release: $headerRelease\n")
+            w.write("# device_kernel: $deviceRelease\n")
+            w.write(
+                "# generated: app/kallsyms (symbols=${parsed.symbols.size}, " +
+                    "dropped=${parsed.dropped})\n"
+            )
             for (s in parsed.symbols) {
+                if (!IDENT.matches(s.name)) {
+                    skipped++
+                    continue
+                }
                 w.write(s.name)
                 w.write(" ")
                 w.write("0x")
                 w.write(java.lang.Long.toHexString(s.addr))
                 w.write("\n")
+                written++
             }
         }
 
-        // 内置表同名时逐条比对——真机上用来确认「App 解析结果 == PC 脚本结果」
+        // 与内置表比对：只比 C 标识符；额外/缺失分开报
         var compared = false
         var mismatch = 0
+        var onlyInBuiltin = 0
         var builtinCount = 0
-        runCatching {
-            ctx.assets.open("offsets-src/${out.name}").bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }.getOrNull()?.let { builtinText ->
-            val a = OffsetTableFilter.parseFull(builtinText)
-            val b = OffsetTableFilter.parseFull(out.readText())
-            builtinCount = a.size
-            compared = true
-            val keys = HashSet<String>(a.size + b.size)
-            keys.addAll(a.keys)
-            keys.addAll(b.keys)
-            for (k in keys) if (a[k] != b[k]) mismatch++
+        if (adopted) {
+            runCatching {
+                ctx.assets.open("offsets-src/$fileName")
+                    .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            }.getOrNull()?.let { builtinText ->
+                val a = OffsetTableFilter.parseFull(builtinText)
+                    .filterKeys { IDENT.matches(it) }
+                val b = OffsetTableFilter.parseFull(out.readText())
+                builtinCount = a.size
+                compared = true
+                for ((name, addr) in a) {
+                    val mine = b[name]
+                    if (mine == null) onlyInBuiltin++
+                    else if (mine != addr) mismatch++
+                }
+            }
         }
 
         onProgress("完成")
+        val head = when {
+            !adopted ->
+                "镜像内核与设备不一致，已写出 ${out.name}（不会被提权流程采用）"
+            else ->
+                "已生成完整符号表：$written 个符号" +
+                    if (skipped > 0) "（过滤 $skipped 个编译器局部符号）" else ""
+        }
         return Report(
             ok = true,
-            message = "已生成完整符号表：${parsed.symbols.size} 个符号" +
-                if (parsed.dropped > 0) "（丢弃 ${parsed.dropped} 个越界项）" else "",
-            symbolCount = parsed.symbols.size,
+            message = head,
+            symbolCount = written,
             dropped = parsed.dropped,
+            skippedNonIdent = skipped,
             file = out,
+            imageRelease = imageRelease,
+            deviceRelease = deviceRelease,
+            adopted = adopted,
             comparedWithBuiltin = compared,
             mismatch = mismatch,
+            onlyInBuiltin = onlyInBuiltin,
             builtinCount = builtinCount,
         )
     }
