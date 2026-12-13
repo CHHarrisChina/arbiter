@@ -38,7 +38,7 @@
 | FinaSU | `me.yuki.fina` | 1.8.2 | [LyraVoid/FinaSU](https://github.com/LyraVoid/FinaSU) | GPL-3.0 |
 | Pseudo-SterSU | `io.github.fixz.stersu` | 3.3.4 | [fixz232/Pseudo-SterSU](https://github.com/fixz232/Pseudo-SterSU) | GPL-3.0 |
 | 7Kimisu | `com.sevenk.core` | 2.27 | [hartgerinktarcila-design/7kimisu](https://github.com/hartgerinktarcila-design/7kimisu) | GPL-3.0 |
-| XEC / Ultra | `com.xecpro.kernel` | 31457 | [byBOOK10086/XECKernelPro](https://github.com/byBOOK10086/XECKernelPro) | AGPL-3.0 |
+| XEC / Ultra | `com.xecpro.kernel` | 31459 | [byBOOK10086/XECKernelPro](https://github.com/byBOOK10086/XECKernelPro) | AGPL-3.0 |
 
 **关于 KO 与内核的关系**：这些模块作为 Linux 内核模块运行，内核本身是 GPL-2.0；
 上游项目已就其模块的开源义务作出安排，本仓库原样分发，不做修改。
