@@ -168,6 +168,8 @@ jobs:
         with:
           name: arbiter-apk
           path: out/arbiter.apk
+          # APK 约 96 MB；保留期设短，避免历史制品把 Actions 存储配额堆满
+          retention-days: 1
 
       - name: 把诊断结果写回 ci-logs 分支
         if: always()
