@@ -100,10 +100,10 @@ object KernelTableGenerator {
             w.write("# generated: app/kallsyms (symbols=${parsed.symbols.size}, dropped=${parsed.dropped})\n")
             for (s in parsed.symbols) {
                 w.write(s.name)
-                w.write(' ')
+                w.write(" ")
                 w.write("0x")
                 w.write(java.lang.Long.toHexString(s.addr))
-                w.write('\n')
+                w.write("\n")
             }
         }
 
