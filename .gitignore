@@ -22,3 +22,6 @@ app/src/main/assets/*
 # 本机能用、换台机器就消失，而且 git status 里看不出来。
 !app/src/main/assets/*.conf
 !app/src/main/assets/*.json
+
+# CI/本地构建时由 tools/gen_ksu_symbols.py 从 assets 生成，不入库
+native/ksu_symbols.inc
