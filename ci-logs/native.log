@@ -1,0 +1,6 @@
+CC=/usr/local/lib/android/sdk/ndk/29.0.14206865/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android33-clang
+Android (13989888, +pgo, +bolt, +lto, +mlgo, based on r563880c) clang version 21.0.0 (https://android.googlesource.com/toolchain/llvm-project 5e96669f06077099aa41290cdb4c5e6fa0f59349)
+已生成 /home/runner/work/arbiter/arbiter/native/ksu_symbols.inc（250 条）
+-rwxr-xr-x 1 runner runner 2144600 Dec 17 07:37 /tmp/libarbkold.so
+-rwxr-xr-x 1 runner runner 2306216 Dec 17 07:37 /tmp/libchain.so
+已用源码产物覆盖 jniLibs
