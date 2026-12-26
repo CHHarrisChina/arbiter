@@ -4,7 +4,7 @@
 
 One-tap Android privilege escalation for devices you own: run a public CVE chain to gain root, inject a standard kernel module (KO), and hand control to an installed root manager.
 
-> For your own devices only. The chain is a kernel UAF — **a failed attempt panics the kernel**. Read the warnings at the end before running it.
+> For devices you own or are explicitly authorized to test, and for lawful purposes only. You bear sole responsibility for any consequences of unlawful or improper use. The chain is a kernel UAF — **a failed attempt panics the kernel**. Read the warnings at the end before running it.
 
 ## What it does
 
@@ -90,6 +90,15 @@ Pipeline: `boot.img → LZ4 decompress → kernel Image → kallsyms → .BTF �
 4. **Never script automatic retries** — repeated UAF triggers can damage memory
 5. If you cancel mid-run, reboot; the system stays unstable otherwise
 6. Right after a reboot the device is in Direct Boot, so APK install fails — unlock first
+
+## Compliance and disclaimer
+
+This tool is **only** for use on devices **you own or are explicitly authorized to test**, and only for **lawful** purposes (e.g. security research, debugging, and maintenance of your own devices).
+
+- Do not use it for any activity that violates applicable laws or regulations, or infringes the rights of others.
+- You are responsible for confirming that your use is lawful, and you bear all risk and consequences of using this tool.
+- Any direct or indirect consequence arising from unlawful or improper use of this tool is borne solely by the user; the author and contributors accept no liability.
+- The software is provided "as is", without warranty of any kind, express or implied.
 
 ## License
 
